@@ -65,6 +65,14 @@ final class WebViewModel: ObservableObject {
         loadHome()
     }
 
+    /// Rotate the scene: landscape for fullscreen playback, portrait after.
+    func setOrientation(landscape: Bool) {
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+        scene.requestGeometryUpdate(
+            .iOS(interfaceOrientations: landscape ? .landscape : .portrait)
+        ) { _ in }
+    }
+
     /// Clear cached files but keep cookies so the login state survives.
     func clearCache() {
         var types = WKWebsiteDataStore.allWebsiteDataTypes()
@@ -150,92 +158,107 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(colorScript)
         config.userContentController.add(context.coordinator, name: "bgcolor")
 
-        // Remove the site's 午夜版 / 午夜TV entries and sections from the
-        // page: nav items, menu entries, category chips, and whole
-        // content sections headed by those labels. Runs on load and on
-        // every DOM change (the site is a SPA). Main frame only.
-        let filterScript = WKUserScript(
+        // Kill the site's splash ad （开屏广告）: a full-screen fixed
+        // overlay carrying ad markers （跳过/广告/countdown/ad class names,
+        // or a big image with a close button). Injected at document
+        // start and re-checked on DOM changes. Main frame only.
+        let splashScript = WKUserScript(
             source: """
             (function() {
-              var KEY = /午夜版|午夜\\s*TV/i;
-              var HREF_KEY = /wuye|midnight/i;
-              function text(el) {
-                return (el.textContent || '').replace(/\\s+/g, '').trim();
+              var AD_TEXT = /跳过|广告|skip/i;
+              var AD_CLASS = /splash|kaiping|open[-_]?ad|ad[-_]?screen|screen[-_]?ad|popup[-_]?ad|ad[-_]?popup/i;
+              var COUNTDOWN = /\\d+\\s*秒/;
+              function classOf(el) {
+                var c = el.className;
+                if (c && c.baseVal !== undefined) c = c.baseVal;
+                return (el.id || '') + ' ' + (c || '');
               }
-              function hide(el) {
-                if (!el || el.dataset.kubbHidden) return;
-                el.dataset.kubbHidden = '1';
-                el.style.setProperty('display', 'none', 'important');
-              }
-              function containerOf(el) {
-                var target = el, p = el.parentElement;
-                while (p && p !== document.body) {
-                  if (text(p).length > 24) break;
-                  target = p;
-                  p = p.parentElement;
+              function isSplash(el) {
+                var s = getComputedStyle(el);
+                if (s.position !== 'fixed' && s.position !== 'absolute') return false;
+                if (s.display === 'none' || s.visibility === 'hidden') return false;
+                var r = el.getBoundingClientRect();
+                if (r.width < innerWidth * 0.85 || r.height < innerHeight * 0.7) return false;
+                if (el.querySelector('video')) return false;
+                var t = el.textContent || '';
+                if (AD_TEXT.test(t) || COUNTDOWN.test(t) || AD_CLASS.test(classOf(el))) {
+                  return true;
                 }
-                return target;
-              }
-              function hideSectionBody(target) {
-                var parent = target.parentElement;
-                if (!parent) return;
-                // <section><header>午夜版</header><div>grid</div></section>
-                if (parent.children.length === 2 &&
-                    parent.firstElementChild &&
-                    (parent.firstElementChild === target ||
-                     parent.firstElementChild.contains(target))) {
-                  hide(parent);
-                  return;
-                }
-                // Header and grid as siblings: hide following content
-                // blocks (image grid / "more" row), stop at next heading.
-                var next = target.nextElementSibling, hops = 0;
-                while (next && hops < 2) {
-                  var t = text(next);
-                  var isContent = next.querySelector('img') && t.length > 30;
-                  var isMore = t.length <= 10 && /更多|查看全部|全部/.test(t);
-                  if (!isContent && !isMore) break;
-                  var after = next.nextElementSibling;
-                  hide(next);
-                  next = after;
-                  hops++;
-                }
-              }
-              function scan() {
-                if (!document.body) return;
-                var nodes = document.querySelectorAll(
-                  'a, li, button, div, span, p, h1, h2, h3, h4, section, article');
-                for (var i = 0; i < nodes.length; i++) {
-                  var el = nodes[i];
-                  if (el.dataset.kubbHidden) continue;
-                  var t = text(el);
-                  var hit = t && t.length <= 16 && KEY.test(t);
-                  if (!hit && el.tagName === 'A' && el.href && HREF_KEY.test(el.href)) {
-                    hit = true;
+                // Big image + close button + little text = splash ad.
+                if (el.querySelector('img') && t.replace(/\\s+/g, '').length < 60) {
+                  var kids = el.querySelectorAll('*');
+                  for (var i = 0; i < kids.length; i++) {
+                    var kt = (kids[i].textContent || '').trim();
+                    if (kt === '×' || kt === '✕' || kt === '关闭' ||
+                        /close/i.test(classOf(kids[i]))) {
+                      return true;
+                    }
                   }
-                  if (!hit) continue;
-                  var target = containerOf(el);
-                  hide(target);
-                  hideSectionBody(target);
+                }
+                return false;
+              }
+              function kill() {
+                if (!document.body) return;
+                var els = document.body.querySelectorAll('div, section, aside, a');
+                var killed = false;
+                for (var i = 0; i < els.length; i++) {
+                  var el = els[i];
+                  if (el.dataset.kubbAdKilled) continue;
+                  if (isSplash(el)) {
+                    el.dataset.kubbAdKilled = '1';
+                    el.style.setProperty('display', 'none', 'important');
+                    killed = true;
+                  }
+                }
+                if (killed) {
+                  document.documentElement.style.overflow = '';
+                  if (document.body) document.body.style.overflow = '';
                 }
               }
               var timer = null;
               function schedule() {
                 if (timer) return;
-                timer = setTimeout(function() { timer = null; scan(); }, 300);
+                timer = setTimeout(function() { timer = null; kill(); }, 200);
               }
-              scan();
-              document.addEventListener('DOMContentLoaded', scan);
-              window.addEventListener('load', scan);
+              kill();
+              document.addEventListener('DOMContentLoaded', kill);
+              window.addEventListener('load', kill);
               new MutationObserver(schedule).observe(document.documentElement, {
                 childList: true, subtree: true
               });
             })();
             """,
-            injectionTime: .atDocumentEnd,
+            injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         )
-        config.userContentController.addUserScript(filterScript)
+        config.userContentController.addUserScript(splashScript)
+
+        // Report video fullscreen enter/exit so the app can rotate to
+        // landscape for fullscreen playback and back to portrait after.
+        // All frames: the player may live in an iframe.
+        let fullscreenScript = WKUserScript(
+            source: """
+            (function() {
+              function send(s) {
+                if (window.webkit && window.webkit.messageHandlers.fullscreen) {
+                  window.webkit.messageHandlers.fullscreen.postMessage(s);
+                }
+              }
+              document.addEventListener('webkitbeginfullscreen', function() { send('enter'); }, true);
+              document.addEventListener('webkitendfullscreen', function() { send('exit'); }, true);
+              document.addEventListener('fullscreenchange', function() {
+                send(document.fullscreenElement ? 'enter' : 'exit');
+              }, true);
+              document.addEventListener('webkitfullscreenchange', function() {
+                send(document.webkitFullscreenElement ? 'enter' : 'exit');
+              }, true);
+            })();
+            """,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: false
+        )
+        config.userContentController.addUserScript(fullscreenScript)
+        config.userContentController.add(context.coordinator, name: "fullscreen")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -274,6 +297,7 @@ struct WebView: UIViewRepresentable {
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "playback")
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "bgcolor")
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "fullscreen")
         coordinator.progressObservation?.invalidate()
     }
 
@@ -355,6 +379,10 @@ struct WebView: UIViewRepresentable {
                 guard parts.count == 3 else { return }
                 DispatchQueue.main.async { [weak model] in
                     model?.updateBackdrop(r: parts[0], g: parts[1], b: parts[2])
+                }
+            case "fullscreen":
+                DispatchQueue.main.async { [weak model] in
+                    model?.setOrientation(landscape: body == "enter")
                 }
             default:
                 break
