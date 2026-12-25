@@ -353,7 +353,7 @@ struct WebView: UIViewRepresentable {
         // Kill pre-roll ads before playback:
         // - auto-click 跳过/跳过广告 controls, hide ad overlays/countdowns
         // - ad *videos* (short clip in the main player before the real
-        //   content) get muted, sped up and seeked to the end
+        //   content) get muted, sped up (64x) and seeked to the end
         // Never hides anything containing the <video> itself, and restores
         // rate/mute when the real (long) content starts.
         // All frames: the player may live in an iframe.
@@ -454,7 +454,7 @@ struct WebView: UIViewRepresentable {
               // --- ad video skipper ---
               // A short clip (<=60s) in the biggest player is a pre-roll
               // ad; real episodes/movies are far longer. Mute it, run it
-              // at 16x and seek to the end so the player moves on to the
+              // at 64x and seek to the end so the player moves on to the
               // content. Restore rate/mute when long content starts.
               var adMuted = false, adSped = false;
               function mainVideo() {
@@ -472,8 +472,8 @@ struct WebView: UIViewRepresentable {
                 if (!v || !isFinite(v.duration) || v.duration <= 0) return;
                 if (v.duration <= 60) {
                   if (!v.muted) { v.muted = true; adMuted = true; }
-                  if (v.playbackRate !== 16) {
-                    try { v.playbackRate = 16; adSped = true; } catch (e) {}
+                  if (v.playbackRate !== 64) {
+                    try { v.playbackRate = 64; adSped = true; } catch (e) {}
                   }
                   if (!v.seeking && v.currentTime < v.duration - 1) {
                     try { v.currentTime = v.duration - 0.1; } catch (e) {}
