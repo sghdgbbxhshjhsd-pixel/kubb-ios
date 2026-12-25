@@ -197,6 +197,11 @@ struct WebView: UIViewRepresentable {
                   '[class*="ad-screen" i],[class*="ad_screen" i],' +
                   '[class*="screen-ad" i],[class*="screen_ad" i],' +
                   '[class*="popup-ad" i],[class*="popup_ad" i],' +
+                  '[class*="openscreen" i],[class*="open-screen" i],' +
+                  '[class*="interstitial" i],[class*="admask" i],' +
+                  '[class*="ad-mask" i],[class*="pop-ad" i],' +
+                  '[class*="adpop" i],[class*="launch-ad" i],' +
+                  '[class*="welcome-ad" i],[class*="fullscreen-ad" i],' +
                   '[class*="ad-popup" i],[class*="ad_popup" i]' +
                   '{display:none !important;}';
                 (document.head || document.documentElement).appendChild(st);
@@ -256,11 +261,16 @@ struct WebView: UIViewRepresentable {
               var timer = null;
               function schedule() {
                 if (timer) return;
-                timer = setTimeout(function() { timer = null; injectCSS(); kill(); }, 50);
+                timer = setTimeout(function() { timer = null; injectCSS(); kill(); }, 16);
               }
               kill();
               document.addEventListener('DOMContentLoaded', kill);
               window.addEventListener('load', kill);
+              var born = Date.now();
+              var fast = setInterval(function() {
+                kill();
+                if (Date.now() - born > 12000) clearInterval(fast);
+              }, 250);
               new MutationObserver(schedule).observe(document.documentElement, {
                 childList: true, subtree: true
               });
