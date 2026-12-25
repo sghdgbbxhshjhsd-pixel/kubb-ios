@@ -87,12 +87,49 @@ final class WebViewModel: ObservableObject {
         loadHome()
     }
 
+    private var fullscreenActive = false
+
     /// Rotate the scene: landscape for fullscreen playback, portrait after.
+    /// Exit is delayed and retried: requesting portrait while the native
+    /// fullscreen player is still dismissing gets dropped, leaving the
+    /// page stuck at landscape scale (huge text, black void).
     func setOrientation(landscape: Bool) {
+        guard landscape != fullscreenActive else { return }
+        fullscreenActive = landscape
+        if landscape {
+            requestOrientation(.landscape)
+        } else {
+            for delay in [0.35, 1.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, !self.fullscreenActive else { return }
+                    self.requestOrientation(.portrait)
+                    self.forceRelayout()
+                }
+            }
+        }
+    }
+
+    private func requestOrientation(_ mask: UIInterfaceOrientationMask) {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
-        scene.requestGeometryUpdate(
-            .iOS(interfaceOrientations: landscape ? .landscape : .portrait)
-        ) { _ in }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+    }
+
+    /// WKWebView sometimes keeps the landscape viewport scale after
+    /// rotation; reset zoom and nudge the page to re-layout.
+    private func forceRelayout() {
+        guard let webView else { return }
+        webView.scrollView.setZoomScale(1.0, animated: false)
+        webView.setNeedsLayout()
+        webView.layoutIfNeeded()
+        webView.evaluateJavaScript(
+            "(function(){var m=document.querySelector('meta[name=\"viewport\"]');" +
+            "if(m){var c=m.getAttribute('content');if(c){" +
+            "m.setAttribute('content',c+', maximum-scale=1');" +
+            "setTimeout(function(){m.setAttribute('content',c);},60);}}" +
+            "window.dispatchEvent(new Event('resize'));" +
+            "window.dispatchEvent(new Event('orientationchange'));})();"
+        )
     }
 
     /// Clear cached files but keep cookies so the login state survives.
