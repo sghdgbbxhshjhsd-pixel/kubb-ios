@@ -417,6 +417,11 @@ struct WebView: UIViewRepresentable {
                 for (var i = 0; i < nodes.length; i++) {
                   var el = nodes[i];
                   var t = text(el);
+                  if (t.length <= 80 && t.indexOf('添加到主屏幕') !== -1 &&
+                      !el.querySelector('video')) {
+                    hide(overlayOf(el));
+                    continue;
+                  }
                   if (t === '广告' && !el.dataset.kubbAdCard) {
                     el.dataset.kubbAdCard = '1';
                     var card = cardOf(el);
