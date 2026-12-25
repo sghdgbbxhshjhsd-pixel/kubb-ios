@@ -20,7 +20,7 @@ final class WebViewModel: ObservableObject {
         splashTimeout?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.hideSplash() }
         splashTimeout = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
     }
 
     func hideSplash() {
@@ -361,16 +361,18 @@ struct WebView: UIViewRepresentable {
             source: """
             (function() {
               var tries = 0;
-              var iv = setInterval(function() {
+              function check() {
                 tries++;
                 var t = document.body ? (document.body.innerText || '').trim() : '';
-                if (t.length > 80 || tries > 40) {
+                if (t.length > 40 || tries > 100) {
                   clearInterval(iv);
                   if (window.webkit && window.webkit.messageHandlers.ready) {
                     window.webkit.messageHandlers.ready.postMessage('ready');
                   }
                 }
-              }, 300);
+              }
+              var iv = setInterval(check, 100);
+              check();
             })();
             """,
             injectionTime: .atDocumentEnd,
@@ -661,7 +663,7 @@ struct WebView: UIViewRepresentable {
             refreshControl?.endRefreshing()
             // Fallback: fade the loading overlay shortly after load
             // finishes even if the content-ready signal was missed.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak model] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak model] in
                 model?.hideSplash()
             }
         }

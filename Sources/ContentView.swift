@@ -38,7 +38,7 @@ struct ContentView: View {
                         .transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.45), value: model.showSplash)
+            .animation(.easeOut(duration: 0.25), value: model.showSplash)
         }
         // Status bar text follows the site theme (light text on dark
         // header, dark text if the site switches to a light theme).
