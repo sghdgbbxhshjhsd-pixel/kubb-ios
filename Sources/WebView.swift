@@ -449,6 +449,10 @@ struct WebView: UIViewRepresentable {
                     }
                     continue;
                   }
+                  if (t.length <= 30 && AD_TEXT.test(t)) {
+                    hide(overlayOf(el));
+                    continue;
+                  }
                   if (AD_CARD_CLASS.test(classOf(el)) &&
                       el.querySelector('img') && !el.querySelector('video') &&
                       t.length < 60) {
@@ -488,7 +492,6 @@ struct WebView: UIViewRepresentable {
                 var v = mainVideo();
                 if (!v || !isFinite(v.duration) || v.duration <= 0) return;
                 if (v.duration <= 60) {
-                  if (v.paused || v.readyState < 2 || v.currentTime < 0.2) return;
                   if (!v.muted) { v.muted = true; adMuted = true; }
                   if (v.playbackRate !== 64) {
                     try { v.playbackRate = 64; adSped = true; } catch (e) {}
