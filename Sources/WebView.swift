@@ -268,9 +268,8 @@ struct WebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        // Picture-in-picture, including auto-PiP when leaving the app.
+        // Picture-in-picture via the player's native controls.
         config.allowsPictureInPictureMediaPlayback = true
-        config.canStartPictureInPictureAutomaticallyFromInline = true
         config.websiteDataStore = .default() // persistent: keeps login state
 
         // Report play/pause so the screen stays awake while watching.
@@ -915,7 +914,7 @@ struct WebView: UIViewRepresentable {
             refreshControl?.endRefreshing()
             // Fallback: fade the loading overlay shortly after load
             // finishes even if the content-ready signal was missed.
-            model?.noteLoadFinished()
+            model.noteLoadFinished()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak model] in
                 model?.hideSplash()
             }
@@ -931,7 +930,7 @@ struct WebView: UIViewRepresentable {
                      withError error: Error) {
             refreshControl?.endRefreshing()
             // Domain failover: try the next mirror before giving up.
-            if model?.tryNextDomain() == true { return }
+            if model.tryNextDomain() { return }
             DispatchQueue.main.async { [weak model] in model?.hideSplash() }
         }
 
