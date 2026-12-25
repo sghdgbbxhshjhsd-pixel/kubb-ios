@@ -7,6 +7,7 @@ struct ContentView: View {
     @State private var domainInput = ""
     @State private var buttonOffset: CGSize = .zero
     @State private var dragStartOffset: CGSize = .zero
+    @State private var pulse = false
 
     var body: some View {
         GeometryReader { geo in
@@ -31,7 +32,13 @@ struct ContentView: View {
                 }
 
                 menuButton(in: geo.size)
+
+                if model.showSplash {
+                    splashOverlay
+                        .transition(.opacity)
+                }
             }
+            .animation(.easeOut(duration: 0.45), value: model.showSplash)
         }
         // Status bar text follows the site theme (light text on dark
         // header, dark text if the site switches to a light theme).
@@ -56,6 +63,48 @@ struct ContentView: View {
         } message: {
             Text("网站换域名时在这里改，填域名或完整网址都可以。")
         }
+    }
+
+    /// Loading screen covering the blank period while the page loads:
+    /// logo + name + progress bar on the site's own background color,
+    /// fading out once content is present.
+    private var splashOverlay: some View {
+        ZStack {
+            model.backdropColor.ignoresSafeArea()
+            VStack(spacing: 18) {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 34, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 76, height: 76)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18)
+                            .fill(LinearGradient(colors: [Color(red: 1.0, green: 0.48, blue: 0.10),
+                                                          Color(red: 0.85, green: 0.25, blue: 0.05)],
+                                                 startPoint: .topLeading,
+                                                 endPoint: .bottomTrailing))
+                    )
+                    .shadow(color: .orange.opacity(0.35), radius: 18, x: 0, y: 6)
+                    .scaleEffect(pulse ? 1.06 : 1.0)
+                    .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true),
+                               value: pulse)
+                VStack(spacing: 4) {
+                    Text("酷播")
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundColor(model.backdropIsDark ? .white : .black)
+                    Text(model.homeHost)
+                        .font(.footnote)
+                        .foregroundColor((model.backdropIsDark ? Color.white : Color.black).opacity(0.55))
+                }
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.15))
+                    Capsule().fill(Color.orange)
+                        .frame(width: 160 * max(0.08, min(1, model.progress)))
+                        .animation(.easeOut(duration: 0.3), value: model.progress)
+                }
+                .frame(width: 160, height: 4)
+            }
+        }
+        .onAppear { pulse = true }
     }
 
     /// Small draggable button; tap opens the menu. Kept semi-transparent

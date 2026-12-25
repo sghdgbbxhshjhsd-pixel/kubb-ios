@@ -10,6 +10,23 @@ final class WebViewModel: ObservableObject {
 
     @Published var progress: Double = 0
     @Published var isLoading: Bool = false
+    /// Loading overlay shown while the page is blank (launch / home /
+    /// refresh), faded out once page content is present.
+    @Published var showSplash: Bool = true
+    private var splashTimeout: DispatchWorkItem?
+
+    func beginLoading() {
+        showSplash = true
+        splashTimeout?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.hideSplash() }
+        splashTimeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
+    }
+
+    func hideSplash() {
+        splashTimeout?.cancel()
+        if showSplash { showSplash = false }
+    }
     /// Color sampled from the site's header, used to fill the status
     /// bar area so it blends seamlessly with the page.
     @Published var backdropColor: Color = .black
@@ -48,10 +65,12 @@ final class WebViewModel: ObservableObject {
     }
 
     func loadHome() {
+        beginLoading()
         webView?.load(URLRequest(url: homeURL))
     }
 
     func reload() {
+        beginLoading()
         webView?.reload()
     }
 
@@ -307,6 +326,104 @@ struct WebView: UIViewRepresentable {
         )
         config.userContentController.addUserScript(menuFilterScript)
 
+        // Report when real page content is present so the native loading
+        // overlay can fade out at the right moment. Main frame only.
+        let readyScript = WKUserScript(
+            source: """
+            (function() {
+              var tries = 0;
+              var iv = setInterval(function() {
+                tries++;
+                var t = document.body ? (document.body.innerText || '').trim() : '';
+                if (t.length > 80 || tries > 40) {
+                  clearInterval(iv);
+                  if (window.webkit && window.webkit.messageHandlers.ready) {
+                    window.webkit.messageHandlers.ready.postMessage('ready');
+                  }
+                }
+              }, 300);
+            })();
+            """,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(readyScript)
+        config.userContentController.add(context.coordinator, name: "ready")
+
+        // Kill pre-roll ads before playback: auto-click 跳过/跳过广告
+        // controls and hide ad overlays/countdowns over the player.
+        // Never hides anything containing the <video> itself.
+        // All frames: the player may live in an iframe.
+        let prerollScript = WKUserScript(
+            source: """
+            (function() {
+              var AD_TEXT = /跳过广告|关闭广告|广告剩余|广告.*\\d+\\s*秒|\\d+\\s*秒.*(广告|跳过)|skip\\s*ad/i;
+              var SKIP_TEXT = /^(跳过|跳过广告|关闭广告|skip|skip\\s*ad)$/i;
+              var AD_CLASS = /pre[-_]?roll|video[-_]?ad|ad[-_]?(overlay|layer|mask|skip|count|container|wrap)|ads[-_]?(overlay|layer)/i;
+              function text(el) {
+                return (el.textContent || '').replace(/\\s+/g, '').trim();
+              }
+              function classOf(el) {
+                var c = el.className;
+                if (c && c.baseVal !== undefined) c = c.baseVal;
+                return (el.id || '') + ' ' + (c || '');
+              }
+              function hide(el) {
+                if (el) el.style.setProperty('display', 'none', 'important');
+              }
+              function overlayOf(el) {
+                var p = el, best = el;
+                while (p && p !== document.body) {
+                  if (p.querySelector && p.querySelector('video')) break;
+                  var s = getComputedStyle(p);
+                  if (s.position === 'absolute' || s.position === 'fixed') {
+                    var r = p.getBoundingClientRect();
+                    if (r.width > innerWidth * 0.5 && r.height > innerHeight * 0.25) {
+                      best = p;
+                    }
+                  }
+                  p = p.parentElement;
+                }
+                return best;
+              }
+              function scan() {
+                if (!document.body) return;
+                var nodes = document.querySelectorAll('div, span, a, button, p');
+                for (var i = 0; i < nodes.length; i++) {
+                  var el = nodes[i];
+                  var t = text(el);
+                  if (t.length <= 20 && SKIP_TEXT.test(t)) {
+                    try { el.click(); } catch (e) {}
+                    continue;
+                  }
+                  if (t.length <= 30 && AD_TEXT.test(t)) {
+                    hide(overlayOf(el));
+                    continue;
+                  }
+                  if (AD_CLASS.test(classOf(el)) && !el.querySelector('video')) {
+                    var s = getComputedStyle(el);
+                    if (s.position === 'absolute' || s.position === 'fixed') hide(el);
+                  }
+                }
+              }
+              var timer = null;
+              function schedule() {
+                if (timer) return;
+                timer = setTimeout(function() { timer = null; scan(); }, 300);
+              }
+              scan();
+              document.addEventListener('DOMContentLoaded', scan);
+              new MutationObserver(schedule).observe(document.documentElement, {
+                childList: true, subtree: true
+              });
+              setInterval(scan, 1000);
+            })();
+            """,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: false
+        )
+        config.userContentController.addUserScript(prerollScript)
+
         // Report video fullscreen enter/exit so the app can rotate to
         // landscape for fullscreen playback and back to portrait after.
         // All frames: the player may live in an iframe.
@@ -362,6 +479,7 @@ struct WebView: UIViewRepresentable {
         }
 
         model.webView = webView
+        model.beginLoading()
         webView.load(URLRequest(url: model.homeURL))
         return webView
     }
@@ -372,6 +490,7 @@ struct WebView: UIViewRepresentable {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "playback")
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "bgcolor")
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "fullscreen")
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "ready")
         coordinator.progressObservation?.invalidate()
     }
 
@@ -425,16 +544,23 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             refreshControl?.endRefreshing()
+            // Fallback: fade the loading overlay shortly after load
+            // finishes even if the content-ready signal was missed.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak model] in
+                model?.hideSplash()
+            }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
             refreshControl?.endRefreshing()
+            DispatchQueue.main.async { [weak model] in model?.hideSplash() }
         }
 
         func webView(_ webView: WKWebView,
                      didFailProvisionalNavigation navigation: WKNavigation!,
                      withError error: Error) {
             refreshControl?.endRefreshing()
+            DispatchQueue.main.async { [weak model] in model?.hideSplash() }
         }
 
         // MARK: - Playback state (keep screen awake while watching)
@@ -453,6 +579,10 @@ struct WebView: UIViewRepresentable {
                 guard parts.count == 3 else { return }
                 DispatchQueue.main.async { [weak model] in
                     model?.updateBackdrop(r: parts[0], g: parts[1], b: parts[2])
+                }
+            case "ready":
+                DispatchQueue.main.async { [weak model] in
+                    model?.hideSplash()
                 }
             case "fullscreen":
                 DispatchQueue.main.async { [weak model] in
