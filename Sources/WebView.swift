@@ -150,6 +150,93 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(colorScript)
         config.userContentController.add(context.coordinator, name: "bgcolor")
 
+        // Remove the site's 午夜版 / 午夜TV entries and sections from the
+        // page: nav items, menu entries, category chips, and whole
+        // content sections headed by those labels. Runs on load and on
+        // every DOM change (the site is a SPA). Main frame only.
+        let filterScript = WKUserScript(
+            source: """
+            (function() {
+              var KEY = /午夜版|午夜\\s*TV/i;
+              var HREF_KEY = /wuye|midnight/i;
+              function text(el) {
+                return (el.textContent || '').replace(/\\s+/g, '').trim();
+              }
+              function hide(el) {
+                if (!el || el.dataset.kubbHidden) return;
+                el.dataset.kubbHidden = '1';
+                el.style.setProperty('display', 'none', 'important');
+              }
+              function containerOf(el) {
+                var target = el, p = el.parentElement;
+                while (p && p !== document.body) {
+                  if (text(p).length > 24) break;
+                  target = p;
+                  p = p.parentElement;
+                }
+                return target;
+              }
+              function hideSectionBody(target) {
+                var parent = target.parentElement;
+                if (!parent) return;
+                // <section><header>午夜版</header><div>grid</div></section>
+                if (parent.children.length === 2 &&
+                    parent.firstElementChild &&
+                    (parent.firstElementChild === target ||
+                     parent.firstElementChild.contains(target))) {
+                  hide(parent);
+                  return;
+                }
+                // Header and grid as siblings: hide following content
+                // blocks (image grid / "more" row), stop at next heading.
+                var next = target.nextElementSibling, hops = 0;
+                while (next && hops < 2) {
+                  var t = text(next);
+                  var isContent = next.querySelector('img') && t.length > 30;
+                  var isMore = t.length <= 10 && /更多|查看全部|全部/.test(t);
+                  if (!isContent && !isMore) break;
+                  var after = next.nextElementSibling;
+                  hide(next);
+                  next = after;
+                  hops++;
+                }
+              }
+              function scan() {
+                if (!document.body) return;
+                var nodes = document.querySelectorAll(
+                  'a, li, button, div, span, p, h1, h2, h3, h4, section, article');
+                for (var i = 0; i < nodes.length; i++) {
+                  var el = nodes[i];
+                  if (el.dataset.kubbHidden) continue;
+                  var t = text(el);
+                  var hit = t && t.length <= 16 && KEY.test(t);
+                  if (!hit && el.tagName === 'A' && el.href && HREF_KEY.test(el.href)) {
+                    hit = true;
+                  }
+                  if (!hit) continue;
+                  var target = containerOf(el);
+                  hide(target);
+                  hideSectionBody(target);
+                }
+              }
+              var timer = null;
+              function schedule() {
+                if (timer) return;
+                timer = setTimeout(function() { timer = null; scan(); }, 300);
+              }
+              scan();
+              document.addEventListener('DOMContentLoaded', scan);
+              window.addEventListener('load', scan);
+              new MutationObserver(schedule).observe(document.documentElement, {
+                childList: true, subtree: true
+              });
+            })();
+            """,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(filterScript)
+
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
