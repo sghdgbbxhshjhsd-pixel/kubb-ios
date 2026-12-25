@@ -419,8 +419,8 @@ struct WebView: UIViewRepresentable {
                 }
                 item.dataset.kubbStar = '1';
                 item.innerHTML =
-                  '<div style="font-size:26px;line-height:1.1;color:#ff9500;text-align:center;">\u2605</div>' +
-                  '<div style="font-size:10px;line-height:1.4;color:#ff9500;text-align:center;">\u83dc\u5355</div>';
+                  '<div style="font-size:26px;line-height:1.1;color:#ff9500;text-align:center;">★</div>' +
+                  '<div style="font-size:10px;line-height:1.4;color:#ff9500;text-align:center;">菜单</div>';
                 item.style.cursor = 'pointer';
               }
               document.addEventListener('click', function(e) {
