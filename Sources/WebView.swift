@@ -10,6 +10,27 @@ final class WebViewModel: ObservableObject {
 
     @Published var progress: Double = 0
     @Published var isLoading: Bool = false
+    /// Color sampled from the site's header, used to fill the status
+    /// bar area so it blends seamlessly with the page.
+    @Published var backdropColor: Color = .black
+    @Published var backdropIsDark: Bool = true
+    private var backdropRGB: (Int, Int, Int) = (0, 0, 0)
+
+    func updateBackdrop(r: Int, g: Int, b: Int) {
+        guard (r, g, b) != backdropRGB else { return }
+        backdropRGB = (r, g, b)
+        backdropColor = Color(red: Double(r) / 255,
+                              green: Double(g) / 255,
+                              blue: Double(b) / 255)
+        let luminance = 0.2126 * Double(r) + 0.7152 * Double(g) + 0.0722 * Double(b)
+        backdropIsDark = luminance < 140
+        let uiColor = UIColor(red: CGFloat(r) / 255,
+                              green: CGFloat(g) / 255,
+                              blue: CGFloat(b) / 255,
+                              alpha: 1)
+        webView?.backgroundColor = uiColor
+        webView?.scrollView.backgroundColor = uiColor
+    }
 
     weak var webView: WKWebView?
 
@@ -91,6 +112,44 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(script)
         config.userContentController.add(context.coordinator, name: "playback")
 
+        // Sample the site header's background color and report it, so the
+        // native backdrop behind the status bar matches the page exactly
+        // (and follows along if the site switches theme). Main frame only.
+        let colorScript = WKUserScript(
+            source: """
+            (function() {
+              function bgOf(el) {
+                while (el) {
+                  var c = getComputedStyle(el).backgroundColor;
+                  var m = c && c.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+                  if (m && (m[4] === undefined || parseFloat(m[4]) > 0)) {
+                    return m[1] + ',' + m[2] + ',' + m[3];
+                  }
+                  el = el.parentElement;
+                }
+                return null;
+              }
+              function report() {
+                var c = null;
+                var el = document.elementFromPoint(Math.floor(innerWidth / 2), 4);
+                if (el) c = bgOf(el);
+                if (!c && document.body) c = bgOf(document.body);
+                if (c && window.webkit && window.webkit.messageHandlers.bgcolor) {
+                  window.webkit.messageHandlers.bgcolor.postMessage(c);
+                }
+              }
+              report();
+              document.addEventListener('DOMContentLoaded', report);
+              window.addEventListener('load', report);
+              setInterval(report, 1000);
+            })();
+            """,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(colorScript)
+        config.userContentController.add(context.coordinator, name: "bgcolor")
+
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
@@ -127,6 +186,7 @@ struct WebView: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "playback")
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "bgcolor")
         coordinator.progressObservation?.invalidate()
     }
 
@@ -193,13 +253,24 @@ struct WebView: UIViewRepresentable {
         }
 
         // MARK: - Playback state (keep screen awake while watching)
+        // MARK: - Header color (backdrop behind the status bar)
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
-            guard message.name == "playback",
-                  let state = message.body as? String else { return }
-            DispatchQueue.main.async {
-                UIApplication.shared.isIdleTimerDisabled = (state == "play")
+            guard let body = message.body as? String else { return }
+            switch message.name {
+            case "playback":
+                DispatchQueue.main.async {
+                    UIApplication.shared.isIdleTimerDisabled = (body == "play")
+                }
+            case "bgcolor":
+                let parts = body.split(separator: ",").compactMap { Int($0) }
+                guard parts.count == 3 else { return }
+                DispatchQueue.main.async { [weak model] in
+                    model?.updateBackdrop(r: parts[0], g: parts[1], b: parts[2])
+                }
+            default:
+                break
             }
         }
     }

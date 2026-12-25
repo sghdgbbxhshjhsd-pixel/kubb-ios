@@ -5,22 +5,37 @@ struct ContentView: View {
     @State private var showMenu = false
     @State private var showDomainAlert = false
     @State private var domainInput = ""
+    @State private var buttonOffset: CGSize = .zero
+    @State private var dragStartOffset: CGSize = .zero
 
     var body: some View {
-        // Same framing as CF优选: native title bar on top, content below,
-        // everything inside the safe area so nothing slides under the
-        // status bar / Dynamic Island. Background fills the safe areas.
-        VStack(spacing: 0) {
-            topBar
-            if model.isLoading && model.progress < 1 {
-                ProgressView(value: model.progress)
-                    .progressViewStyle(.linear)
-                    .tint(.orange)
+        GeometryReader { geo in
+            ZStack(alignment: .top) {
+                // Full-screen backdrop in the site header's own color
+                // (sampled live from the page), so the status bar area
+                // looks like the site header extending to the top edge.
+                model.backdropColor
+                    .ignoresSafeArea()
+                    .animation(.easeInOut(duration: 0.3), value: model.backdropColor)
+
+                // Web content fills bottom/leading/trailing to the edge;
+                // only the top respects the safe area, keeping the site's
+                // nav bar clear of the status bar / Dynamic Island.
+                WebView(model: model)
+                    .ignoresSafeArea(.container, edges: [.bottom, .leading, .trailing])
+
+                if model.isLoading && model.progress < 1 {
+                    ProgressView(value: model.progress)
+                        .progressViewStyle(.linear)
+                        .tint(.orange)
+                }
+
+                menuButton(in: geo.size)
             }
-            WebView(model: model)
         }
-        .background(Color.black)
-        .preferredColorScheme(.dark)
+        // Status bar text follows the site theme (light text on dark
+        // header, dark text if the site switches to a light theme).
+        .preferredColorScheme(model.backdropIsDark ? .dark : .light)
         .confirmationDialog("酷播", isPresented: $showMenu, titleVisibility: .visible) {
             Button("回首页") { model.loadHome() }
             Button("刷新") { model.reload() }
@@ -43,46 +58,33 @@ struct ContentView: View {
         }
     }
 
-    private var topBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "play.fill")
-                .font(.system(size: 15, weight: .bold))
-                .foregroundColor(.white)
-                .frame(width: 34, height: 34)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(LinearGradient(colors: [Color(red: 1.0, green: 0.48, blue: 0.10),
-                                                      Color(red: 0.85, green: 0.25, blue: 0.05)],
-                                             startPoint: .topLeading,
-                                             endPoint: .bottomTrailing))
-                )
-            VStack(alignment: .leading, spacing: 0) {
-                Text("酷播").font(.title3.bold()).foregroundColor(.white)
-                Text(model.homeHost)
-                    .font(.caption2)
-                    .foregroundColor(.white.opacity(0.6))
-            }
-            Spacer()
-            barButton("house.fill") { model.loadHome() }
-            barButton("arrow.clockwise") { model.reload() }
-            barButton("ellipsis.circle.fill") { showMenu = true }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color(red: 0.07, green: 0.07, blue: 0.09))
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.white.opacity(0.12)).frame(height: 0.5)
-        }
-    }
-
-    private func barButton(_ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 19))
-                .foregroundColor(.white.opacity(0.9))
-                .frame(width: 38, height: 38)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+    /// Small draggable button; tap opens the menu. Kept semi-transparent
+    /// so it does not fight with the site's own UI.
+    private func menuButton(in size: CGSize) -> some View {
+        Image(systemName: "play.circle.fill")
+            .font(.system(size: 34))
+            .foregroundStyle(.white.opacity(0.85))
+            .shadow(color: .black.opacity(0.4), radius: 4, x: 0, y: 1)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .position(x: size.width - 36 + buttonOffset.width,
+                      y: size.height - 90 + buttonOffset.height)
+            .gesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { value in
+                        buttonOffset = CGSize(
+                            width: dragStartOffset.width + value.translation.width,
+                            height: dragStartOffset.height + value.translation.height
+                        )
+                    }
+                    .onEnded { _ in
+                        // Clamp inside the screen so it cannot get lost.
+                        let x = min(max(buttonOffset.width, -(size.width - 72)), 0)
+                        let y = min(max(buttonOffset.height, -(size.height - 180)), 40)
+                        buttonOffset = CGSize(width: x, height: y)
+                        dragStartOffset = buttonOffset
+                    }
+            )
+            .onTapGesture { showMenu = true }
     }
 }
