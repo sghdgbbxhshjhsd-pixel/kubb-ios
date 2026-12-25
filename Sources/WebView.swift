@@ -184,6 +184,25 @@ struct WebView: UIViewRepresentable {
         let splashScript = WKUserScript(
             source: """
             (function() {
+              // Pre-hide known splash-ad containers via CSS so they
+              // never flash on screen in the first place.
+              function injectCSS() {
+                if (document.getElementById('kubb-ad-css')) return;
+                var st = document.createElement('style');
+                st.id = 'kubb-ad-css';
+                st.textContent =
+                  '[class*="splash" i],[id*="splash" i],' +
+                  '[class*="kaiping" i],[id*="kaiping" i],' +
+                  '[class*="open-ad" i],[class*="open_ad" i],' +
+                  '[class*="ad-screen" i],[class*="ad_screen" i],' +
+                  '[class*="screen-ad" i],[class*="screen_ad" i],' +
+                  '[class*="popup-ad" i],[class*="popup_ad" i],' +
+                  '[class*="ad-popup" i],[class*="ad_popup" i]' +
+                  '{display:none !important;}';
+                (document.head || document.documentElement).appendChild(st);
+              }
+              injectCSS();
+              document.addEventListener('DOMContentLoaded', injectCSS);
               var AD_TEXT = /跳过|广告|skip/i;
               var AD_CLASS = /splash|kaiping|open[-_]?ad|ad[-_]?screen|screen[-_]?ad|popup[-_]?ad|ad[-_]?popup/i;
               var COUNTDOWN = /\\d+\\s*秒/;
@@ -237,7 +256,7 @@ struct WebView: UIViewRepresentable {
               var timer = null;
               function schedule() {
                 if (timer) return;
-                timer = setTimeout(function() { timer = null; kill(); }, 200);
+                timer = setTimeout(function() { timer = null; injectCSS(); kill(); }, 50);
               }
               kill();
               document.addEventListener('DOMContentLoaded', kill);
@@ -311,7 +330,7 @@ struct WebView: UIViewRepresentable {
               var timer = null;
               function schedule() {
                 if (timer) return;
-                timer = setTimeout(function() { timer = null; scan(); }, 300);
+                timer = setTimeout(function() { timer = null; scan(); }, 100);
               }
               scan();
               document.addEventListener('DOMContentLoaded', scan);
@@ -400,7 +419,7 @@ struct WebView: UIViewRepresentable {
                   var r = p.getBoundingClientRect();
                   var t = text(p);
                   if (r.width >= innerWidth * 0.6 &&
-                      r.height <= 180 &&
+                      r.height <= 260 &&
                       p.querySelectorAll('img').length === 1 &&
                       t.length < 60) {
                     best = p;
@@ -432,7 +451,7 @@ struct WebView: UIViewRepresentable {
                       el.querySelector('img') && !el.querySelector('video') &&
                       t.length < 60) {
                     var r = el.getBoundingClientRect();
-                    if (r.width >= innerWidth * 0.5 && r.height <= 180) {
+                    if (r.width >= innerWidth * 0.5 && r.height <= 260) {
                       hide(el);
                       continue;
                     }
