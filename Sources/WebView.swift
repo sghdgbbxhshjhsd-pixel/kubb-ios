@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import UIKit
+import MediaPlayer
 
 /// Holds the web view and the home URL so the SwiftUI layer can drive it
 /// (go home / reload / change domain / clear cache).
@@ -114,6 +115,66 @@ final class WebViewModel: ObservableObject {
         ) { [weak self] _, _ in
             DispatchQueue.main.async { self?.reload() }
         }
+    }
+
+    // MARK: - Sleep timer / touch lock / lock-screen controls
+
+    @Published var sleepMinutes: Int = 0
+    @Published var touchLocked: Bool = false
+    private var sleepWork: DispatchWorkItem?
+
+    func cycleSleepTimer() {
+        let options = [0, 15, 30, 60]
+        let idx = options.firstIndex(of: sleepMinutes) ?? 0
+        sleepMinutes = options[(idx + 1) % options.count]
+        sleepWork?.cancel()
+        guard sleepMinutes > 0 else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.evaluateOnMainVideo("v.pause();")
+            self?.sleepMinutes = 0
+        }
+        sleepWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + Double(sleepMinutes) * 60, execute: work)
+    }
+
+    func evaluateOnMainVideo(_ action: String) {
+        let js = "(function(){var vs=document.querySelectorAll('video');" +
+            "var best=null;for(var i=0;i<vs.length;i++){var v=vs[i];" +
+            "if(v.duration>60&&(!best||v.clientWidth>best.clientWidth))best=v;}" +
+            "if(best){var v=best;\(action)}})();"
+        webView?.evaluateJavaScript(js)
+    }
+
+    private var remoteCommandsReady = false
+
+    func setupRemoteCommands() {
+        guard !remoteCommandsReady else { return }
+        remoteCommandsReady = true
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { [weak self] _ in
+            self?.evaluateOnMainVideo("v.play();")
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            self?.evaluateOnMainVideo("v.pause();")
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            self?.evaluateOnMainVideo("if(v.paused){v.play();}else{v.pause();}")
+            return .success
+        }
+    }
+
+    func updateNowPlaying(isPlaying: Bool, elapsed: Double? = nil,
+                          duration: Double? = nil) {
+        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        info[MPMediaItemPropertyTitle] = webView?.title ?? "酷播"
+        info[MPMediaItemPropertyArtist] = "酷播"
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        if let elapsed { info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed }
+        if let duration { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     // MARK: - Resume memory (last episode + progress, stored locally)
@@ -631,6 +692,94 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(progressScript)
         config.userContentController.add(context.coordinator, name: "progress")
 
+        // Intro-skip memory + playback-rate memory, stored per site in
+        // localStorage. Learning: user drags past the intro once ->
+        // remembered per show; next episode auto-seeks. Rate changes
+        // by the user are saved; site resets are corrected back.
+        let memoryScript = WKUserScript(
+            source: """
+            (function() {
+              function showKey() {
+                var t = '';
+                try { t = window.top.document.title || ''; } catch (e) {}
+                if (!t) t = document.title || '';
+                t = t.replace(/第\\s*\\d+\\s*[集话期]/g, '')
+                     .replace(/\\d+/g, '')
+                     .replace(/[\\s\\-_\\|·:：]+/g, '')
+                     .slice(0, 40);
+                if (t.length >= 2) return t;
+                return location.pathname.replace(/\\d+/g, '');
+              }
+              function loadIntro() {
+                try { return JSON.parse(localStorage.getItem('kubbIntro') || '{}'); }
+                catch (e) { return {}; }
+              }
+              function mainVideo() {
+                var vs = document.querySelectorAll('video');
+                var best = null;
+                for (var i = 0; i < vs.length; i++) {
+                  var v = vs[i];
+                  if (v.duration > 60 &&
+                      (!best || v.clientWidth > best.clientWidth)) best = v;
+                }
+                return best;
+              }
+              var appliedSrc = '';
+              var ourSeekAt = 0;
+              var played = 0;
+              var lastT = 0;
+              var lastSrc = '';
+              setInterval(function() {
+                var v = mainVideo();
+                if (!v) return;
+                var srcKey = v.currentSrc || '';
+                if (srcKey !== lastSrc) { lastSrc = srcKey; played = 0; lastT = 0; }
+                if (!v.paused && v.currentTime > lastT &&
+                    v.currentTime - lastT < 2) {
+                  played += v.currentTime - lastT;
+                }
+                // Learn intro length from a manual forward drag early on.
+                if (lastT > 0 && lastT < 20 && v.currentTime >= 20 &&
+                    v.currentTime <= 240 && v.currentTime - lastT > 15 &&
+                    played > 8 && Date.now() - ourSeekAt > 3000) {
+                  var map = loadIntro();
+                  map[showKey()] = Math.floor(v.currentTime);
+                  try { localStorage.setItem('kubbIntro', JSON.stringify(map)); } catch (e) {}
+                }
+                lastT = v.currentTime;
+                // Apply remembered intro skip once per episode.
+                if (appliedSrc !== srcKey && v.currentTime < 5 && !v.paused) {
+                  var intro = loadIntro()[showKey()];
+                  if (intro && intro > 10 && intro < v.duration - 60) {
+                    appliedSrc = srcKey;
+                    ourSeekAt = Date.now();
+                    try { v.currentTime = intro; } catch (e) {}
+                  } else if (v.currentTime > 2) {
+                    appliedSrc = srcKey;
+                  }
+                }
+                // Rate memory: enforce saved rate on the main video.
+                var saved = parseFloat(localStorage.getItem('kubbRate') || '0');
+                if (saved >= 0.25 && saved <= 4 && !v.paused &&
+                    Math.abs(v.playbackRate - saved) > 0.01) {
+                  try { v.playbackRate = saved; } catch (e) {}
+                }
+              }, 1000);
+              document.addEventListener('ratechange', function(e) {
+                var v = e.target;
+                if (!v || v.tagName !== 'VIDEO' || !(v.duration > 60)) return;
+                var r = v.playbackRate;
+                if (r >= 0.25 && r <= 4) {
+                  try { localStorage.setItem('kubbRate', String(r)); } catch (err) {}
+                }
+              }, true);
+            })();
+            """,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: false
+        )
+        config.userContentController.addUserScript(memoryScript)
+
         // Kill pre-roll ads before playback:
         // - auto-click 跳过/跳过广告 controls, hide ad overlays/countdowns
         // - ad *videos* (short clip in the main player before the real
@@ -942,8 +1091,10 @@ struct WebView: UIViewRepresentable {
             guard let body = message.body as? String else { return }
             switch message.name {
             case "playback":
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak model] in
                     UIApplication.shared.isIdleTimerDisabled = (body == "play")
+                    model?.setupRemoteCommands()
+                    model?.updateNowPlaying(isPlaying: body == "play")
                 }
             case "bgcolor":
                 let parts = body.split(separator: ",").compactMap { Int($0) }
@@ -964,6 +1115,9 @@ struct WebView: UIViewRepresentable {
                 guard parts.count == 2 else { return }
                 DispatchQueue.main.async { [weak model] in
                     model?.saveProgress(time: parts[0], duration: parts[1])
+                    model?.updateNowPlaying(isPlaying: true,
+                                            elapsed: parts[0],
+                                            duration: parts[1])
                 }
             case "fullscreen":
                 DispatchQueue.main.async { [weak model] in

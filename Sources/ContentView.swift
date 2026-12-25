@@ -36,6 +36,31 @@ struct ContentView: View {
                     splashOverlay
                         .transition(.opacity)
                 }
+
+                if model.touchLocked {
+                    // Blocks page touches while watching; tap the lock
+                    // button (bottom leading) to unlock.
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .ignoresSafeArea()
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Button {
+                                model.touchLocked = false
+                            } label: {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 18))
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .frame(width: 48, height: 48)
+                                    .background(Circle().fill(Color.black.opacity(0.45)))
+                            }
+                            Spacer()
+                        }
+                        .padding(.leading, 16)
+                        .padding(.bottom, 36)
+                    }
+                }
             }
             .animation(.easeOut(duration: 0.25), value: model.showSplash)
         }
@@ -53,6 +78,12 @@ struct ContentView: View {
             Button(model.adFilterEnabled ? "广告过滤：开（点按关闭）" : "广告过滤：关（点按开启）") {
                 model.toggleAdFilter()
             }
+            Button(model.sleepMinutes == 0
+                   ? "睡眠定时：关（点按设置）"
+                   : "睡眠定时：\(model.sleepMinutes)分钟后暂停（点按切换）") {
+                model.cycleSleepTimer()
+            }
+            Button("防误触锁定") { model.touchLocked = true }
             Button("取消", role: .cancel) {}
         }
         .alert("更换域名", isPresented: $showDomainAlert) {
