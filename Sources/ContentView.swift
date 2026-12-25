@@ -2,7 +2,6 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var model = WebViewModel()
-    @State private var showMenu = false
     @State private var showDomainAlert = false
     @State private var domainInput = ""
     @State private var buttonOffset: CGSize = .zero
@@ -43,7 +42,7 @@ struct ContentView: View {
         // Status bar text follows the site theme (light text on dark
         // header, dark text if the site switches to a light theme).
         .preferredColorScheme(model.backdropIsDark ? .dark : .light)
-        .confirmationDialog("酷播", isPresented: $showMenu, titleVisibility: .visible) {
+        .confirmationDialog("酷播", isPresented: $model.showMenu, titleVisibility: .visible) {
             Button("回首页") { model.loadHome() }
             Button("刷新") { model.reload() }
             Button("更换域名") {
@@ -134,6 +133,6 @@ struct ContentView: View {
                         dragStartOffset = buttonOffset
                     }
             )
-            .onTapGesture { showMenu = true }
+            .onTapGesture { model.showMenu = true }
     }
 }

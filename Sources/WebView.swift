@@ -13,6 +13,9 @@ final class WebViewModel: ObservableObject {
     /// Loading overlay shown while the page is blank (launch / home /
     /// refresh), faded out once page content is present.
     @Published var showSplash: Bool = true
+    /// Menu sheet, opened by the floating button or by tapping the
+    /// star that replaces the site's center VIP tab.
+    @Published var showMenu: Bool = false
     private var splashTimeout: DispatchWorkItem?
 
     func beginLoading() {
@@ -381,6 +384,74 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(readyScript)
         config.userContentController.add(context.coordinator, name: "ready")
 
+        // Replace the site's center VIP tab button with a star that
+        // opens our menu (same functions as the floating button).
+        let starScript = WKUserScript(
+            source: """
+            (function() {
+              function findVip() {
+                var els = document.querySelectorAll('a, div, button, span, li');
+                for (var i = 0; i < els.length; i++) {
+                  var el = els[i];
+                  var t = (el.textContent || '').trim();
+                  if (t.length > 12) continue;
+                  var c = '';
+                  try { c = el.className.baseVal !== undefined ? el.className.baseVal : (el.className || ''); } catch (e) {}
+                  if (!/^vip$/i.test(t) && !/vip/i.test(c)) continue;
+                  var r = el.getBoundingClientRect();
+                  if (r.width === 0 || r.width > 140 || r.height > 90) continue;
+                  if (r.top < innerHeight * 0.75) continue;
+                  return el;
+                }
+                return null;
+              }
+              function apply() {
+                if (document.querySelector('[data-kubb-star]')) return;
+                var el = findVip();
+                if (!el) return;
+                var item = el;
+                for (var i = 0; i < 3; i++) {
+                  var p = item.parentElement;
+                  if (!p) break;
+                  var r = p.getBoundingClientRect();
+                  if (r.width > 160 || r.height > 110) break;
+                  item = p;
+                }
+                item.dataset.kubbStar = '1';
+                item.innerHTML =
+                  '<div style="font-size:26px;line-height:1.1;color:#ff9500;text-align:center;">\u2605</div>' +
+                  '<div style="font-size:10px;line-height:1.4;color:#ff9500;text-align:center;">\u83dc\u5355</div>';
+                item.style.cursor = 'pointer';
+              }
+              document.addEventListener('click', function(e) {
+                var hit = (e.target && e.target.closest)
+                  ? e.target.closest('[data-kubb-star]') : null;
+                if (hit) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.stopImmediatePropagation();
+                  if (window.webkit && window.webkit.messageHandlers.menu) {
+                    window.webkit.messageHandlers.menu.postMessage('menu');
+                  }
+                }
+              }, true);
+              var timer = null;
+              function schedule() {
+                if (timer) return;
+                timer = setTimeout(function() { timer = null; apply(); }, 150);
+              }
+              new MutationObserver(schedule).observe(document.documentElement,
+                { childList: true, subtree: true });
+              apply();
+              setInterval(apply, 1000);
+            })();
+            """,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(starScript)
+        config.userContentController.add(context.coordinator, name: "menu")
+
         // Kill pre-roll ads before playback:
         // - auto-click 跳过/跳过广告 controls, hide ad overlays/countdowns
         // - ad *videos* (short clip in the main player before the real
@@ -700,6 +771,10 @@ struct WebView: UIViewRepresentable {
             case "ready":
                 DispatchQueue.main.async { [weak model] in
                     model?.hideSplash()
+                }
+            case "menu":
+                DispatchQueue.main.async { [weak model] in
+                    model?.showMenu = true
                 }
             case "fullscreen":
                 DispatchQueue.main.async { [weak model] in
