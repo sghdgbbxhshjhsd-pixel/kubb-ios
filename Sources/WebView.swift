@@ -233,6 +233,80 @@ struct WebView: UIViewRepresentable {
         )
         config.userContentController.addUserScript(splashScript)
 
+        // Hide only menu entries whose label contains 午夜 (e.g. 午夜版 /
+        // 午夜TV in nav bars, drawers, category menus). Content sections
+        // and video cards are left untouched. Main frame only.
+        let menuFilterScript = WKUserScript(
+            source: """
+            (function() {
+              var KEY = /午夜/;
+              var MENU_CTX = /nav|menu|tab|drawer|sidebar|cate|header|footer/i;
+              function text(el) {
+                return (el.textContent || '').replace(/\\s+/g, '').trim();
+              }
+              function classOf(el) {
+                var c = el.className;
+                if (c && c.baseVal !== undefined) c = c.baseVal;
+                return (el.id || '') + ' ' + (c || '');
+              }
+              function inMenu(el) {
+                var p = el;
+                while (p && p !== document.body) {
+                  var tag = p.tagName;
+                  if (tag === 'NAV' || tag === 'HEADER' || tag === 'FOOTER' ||
+                      tag === 'UL' || tag === 'OL') return true;
+                  if (MENU_CTX.test(classOf(p))) return true;
+                  p = p.parentElement;
+                }
+                return false;
+              }
+              function hide(el) {
+                if (!el || el.dataset.kubbMenuHidden) return;
+                el.dataset.kubbMenuHidden = '1';
+                el.style.setProperty('display', 'none', 'important');
+              }
+              function containerOf(el) {
+                var target = el, p = el.parentElement;
+                while (p && p !== document.body) {
+                  if (text(p).length > 16) break;
+                  target = p;
+                  p = p.parentElement;
+                }
+                return target;
+              }
+              function scan() {
+                if (!document.body) return;
+                var nodes = document.querySelectorAll('a, li, button, div, span');
+                for (var i = 0; i < nodes.length; i++) {
+                  var el = nodes[i];
+                  if (el.dataset.kubbMenuHidden) continue;
+                  var t = text(el);
+                  if (!t || t.length > 10 || !KEY.test(t)) continue;
+                  var tag = el.tagName;
+                  var isControl = (tag === 'A' || tag === 'LI' || tag === 'BUTTON');
+                  var exact = (t === '午夜版' || /^午夜TV$/i.test(t));
+                  if (!inMenu(el) && !(isControl && exact)) continue;
+                  hide(containerOf(el));
+                }
+              }
+              var timer = null;
+              function schedule() {
+                if (timer) return;
+                timer = setTimeout(function() { timer = null; scan(); }, 300);
+              }
+              scan();
+              document.addEventListener('DOMContentLoaded', scan);
+              window.addEventListener('load', scan);
+              new MutationObserver(schedule).observe(document.documentElement, {
+                childList: true, subtree: true
+              });
+            })();
+            """,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(menuFilterScript)
+
         // Report video fullscreen enter/exit so the app can rotate to
         // landscape for fullscreen playback and back to portrait after.
         // All frames: the player may live in an iframe.
