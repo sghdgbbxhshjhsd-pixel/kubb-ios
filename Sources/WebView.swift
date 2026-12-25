@@ -389,12 +389,47 @@ struct WebView: UIViewRepresentable {
                 }
                 return best;
               }
+              // In-page card/banner ads carry a small 广告 label; hide
+              // the whole card around the label (image banner, short
+              // text, not the player).
+              var AD_CARD_CLASS = /(^|[-_])ad([-_]|$)|advert|banner[-_]?ad|ad[-_]?banner/i;
+              function cardOf(label) {
+                var p = label.parentElement, best = null;
+                while (p && p !== document.body) {
+                  if (p.querySelector('video')) break;
+                  var r = p.getBoundingClientRect();
+                  var t = text(p);
+                  if (r.width >= innerWidth * 0.6 &&
+                      r.height <= innerHeight * 0.45 &&
+                      p.querySelector('img') && t.length < 120) {
+                    best = p;
+                  }
+                  if (t.length >= 200) break;
+                  p = p.parentElement;
+                }
+                return best;
+              }
               function scan() {
                 if (!document.body) return;
                 var nodes = document.querySelectorAll('div, span, a, button, p');
                 for (var i = 0; i < nodes.length; i++) {
                   var el = nodes[i];
                   var t = text(el);
+                  if (t === '广告' && !el.dataset.kubbAdCard) {
+                    el.dataset.kubbAdCard = '1';
+                    var card = cardOf(el);
+                    if (card) hide(card);
+                    continue;
+                  }
+                  if (AD_CARD_CLASS.test(classOf(el)) &&
+                      el.querySelector('img') && !el.querySelector('video')) {
+                    var r = el.getBoundingClientRect();
+                    if (r.width >= innerWidth * 0.5 &&
+                        r.height <= innerHeight * 0.45) {
+                      hide(el);
+                      continue;
+                    }
+                  }
                   if (t.length <= 20 && SKIP_TEXT.test(t)) {
                     try { el.click(); } catch (e) {}
                     continue;
