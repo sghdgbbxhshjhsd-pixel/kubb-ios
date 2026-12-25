@@ -443,8 +443,10 @@ struct WebView: UIViewRepresentable {
                   }
                   if (t === '广告' && !el.dataset.kubbAdCard) {
                     el.dataset.kubbAdCard = '1';
-                    var card = cardOf(el);
-                    if (card) hide(card);
+                    if (!el.closest('[class*="swiper" i],[class*="carousel" i],[class*="slider" i]')) {
+                      var card = cardOf(el);
+                      if (card) hide(card);
+                    }
                     continue;
                   }
                   if (AD_CARD_CLASS.test(classOf(el)) &&
@@ -458,10 +460,6 @@ struct WebView: UIViewRepresentable {
                   }
                   if (t.length <= 20 && SKIP_TEXT.test(t)) {
                     try { el.click(); } catch (e) {}
-                    continue;
-                  }
-                  if (t.length <= 30 && AD_TEXT.test(t)) {
-                    hide(overlayOf(el));
                     continue;
                   }
                   if (AD_CLASS.test(classOf(el)) && !el.querySelector('video')) {
@@ -490,6 +488,7 @@ struct WebView: UIViewRepresentable {
                 var v = mainVideo();
                 if (!v || !isFinite(v.duration) || v.duration <= 0) return;
                 if (v.duration <= 60) {
+                  if (v.paused || v.readyState < 2 || v.currentTime < 0.2) return;
                   if (!v.muted) { v.muted = true; adMuted = true; }
                   if (v.playbackRate !== 64) {
                     try { v.playbackRate = 64; adSped = true; } catch (e) {}
