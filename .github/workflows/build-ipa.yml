@@ -1,0 +1,60 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -project Kubb.xcodeproj \
+            -scheme Kubb \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package IPA
+        run: |
+          rm -rf Payload Kubb.ipa
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/Kubb.app Payload/
+          # Ad-hoc sign before packaging. A fully unsigned binary has no
+          # LC_CODE_SIGNATURE and cert-signing tools reject it as
+          # "main executable unusable"; an ad-hoc signature gives them a
+          # structure to replace. SideStore re-signs either way.
+          codesign --force --deep --sign - Payload/Kubb.app
+          zip -r Kubb.ipa Payload
+          ls -lh Kubb.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kubb-ipa
+          path: Kubb.ipa
+
+      - name: Release IPA (on tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Kubb.ipa
