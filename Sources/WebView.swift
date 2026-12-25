@@ -59,17 +59,119 @@ final class WebViewModel: ObservableObject {
         set { UserDefaults.standard.set(newValue, forKey: Self.homeKey) }
     }
 
-    var homeURL: URL {
-        URL(string: homeURLString) ?? URL(string: Self.defaultHome)!
+    /// Home setting may hold several domains separated by commas;
+    /// the first is primary, the rest are failover mirrors tried in
+    /// order when the primary cannot be reached.
+    var domainList: [URL] {
+        let parts = homeURLString.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let urls = parts.compactMap { URL(string: $0) }
+        return urls.isEmpty ? [URL(string: Self.defaultHome)!] : urls
     }
+
+    var homeURL: URL { domainList[0] }
 
     var homeHost: String {
         homeURL.host ?? "www.kubb.tv"
     }
 
+    private var domainAttempt = 0
+    private var loadingHome = false
+
     func loadHome() {
         beginLoading()
-        webView?.load(URLRequest(url: homeURL))
+        domainAttempt = 0
+        loadingHome = true
+        webView?.load(URLRequest(url: domainList[0]))
+    }
+
+    /// Called when a home load fails; tries the next mirror domain.
+    /// Returns true if a failover load was started.
+    func tryNextDomain() -> Bool {
+        guard loadingHome, domainAttempt + 1 < domainList.count else { return false }
+        domainAttempt += 1
+        webView?.load(URLRequest(url: domainList[domainAttempt]))
+        return true
+    }
+
+    func noteLoadFinished() {
+        loadingHome = false
+        applyPendingSeek()
+    }
+
+    // MARK: - Ad filter toggle (safety valve if a rule misfires)
+
+    @Published var adFilterEnabled: Bool =
+        UserDefaults.standard.object(forKey: "adFilterEnabled") as? Bool ?? true
+
+    func toggleAdFilter() {
+        adFilterEnabled.toggle()
+        UserDefaults.standard.set(adFilterEnabled, forKey: "adFilterEnabled")
+        let value = adFilterEnabled ? "on" : "off"
+        webView?.evaluateJavaScript(
+            "try{localStorage.setItem('kubbAdFilter','\(value)');}catch(e){}"
+        ) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.reload() }
+        }
+    }
+
+    // MARK: - Resume memory (last episode + progress, stored locally)
+
+    private var pendingSeekTime: Double?
+    private var lastSavedProgress: Double = -1
+
+    /// On launch, reopen the last play page if a recent record exists.
+    func initialURL() -> URL {
+        let d = UserDefaults.standard
+        guard let urlString = d.string(forKey: "resumeURL"),
+              let url = URL(string: urlString),
+              url.host != nil else { return homeURL }
+        let t = d.double(forKey: "resumeTime")
+        let dur = d.double(forKey: "resumeDuration")
+        let at = d.double(forKey: "resumeAt")
+        let age = Date().timeIntervalSince1970 - at
+        guard t > 30, dur > 60, t < dur - 60, age < 3 * 24 * 3600 else {
+            return homeURL
+        }
+        pendingSeekTime = t
+        return url
+    }
+
+    func saveProgress(time: Double, duration: Double) {
+        guard let url = webView?.url, url.host != nil else { return }
+        if duration > 60, time > duration - 30 {
+            // Finished: clear the record so next launch goes home.
+            let d = UserDefaults.standard
+            d.removeObject(forKey: "resumeURL")
+            lastSavedProgress = -1
+            return
+        }
+        guard abs(time - lastSavedProgress) > 4 else { return }
+        lastSavedProgress = time
+        let d = UserDefaults.standard
+        d.set(url.absoluteString, forKey: "resumeURL")
+        d.set(time, forKey: "resumeTime")
+        d.set(duration, forKey: "resumeDuration")
+        d.set(Date().timeIntervalSince1970, forKey: "resumeAt")
+    }
+
+    private func applyPendingSeek() {
+        guard let target = pendingSeekTime else { return }
+        pendingSeekTime = nil
+        // Wait for the long main video (past any pre-roll), then seek
+        // unless the site already resumed near the saved position.
+        let js = """
+        (function(){var target=\(target);var tries=0;
+        var iv=setInterval(function(){tries++;
+        var vs=document.querySelectorAll('video');var best=null;
+        for(var i=0;i<vs.length;i++){var v=vs[i];
+        if(v.duration>60&&(!best||v.clientWidth>best.clientWidth))best=v;}
+        if(best){if(best.currentTime<target-10){try{best.currentTime=target;}catch(e){}}
+        clearInterval(iv);}
+        if(tries>30)clearInterval(iv);},1000);})();
+        """
+        webView?.evaluateJavaScript(js)
     }
 
     func reload() {
@@ -77,13 +179,23 @@ final class WebViewModel: ObservableObject {
         webView?.reload()
     }
 
-    /// Accept "kubb.tv", "www.kubb.tv" or a full URL; store a normalized form.
+    /// Accept "kubb.tv", a full URL, or several domains separated by
+    /// commas (first is primary, rest are failover mirrors).
     func changeHome(to raw: String) {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty else { return }
-        if !s.contains("://") { s = "https://" + s }
-        guard let url = URL(string: s), url.host != nil else { return }
-        homeURLString = s
+        let parts = raw
+            .replacingOccurrences(of: "，", with: ",")
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var normalized: [String] = []
+        for part in parts {
+            var s = part
+            if !s.contains("://") { s = "https://" + s }
+            guard let url = URL(string: s), url.host != nil else { continue }
+            normalized.append(s)
+        }
+        guard !normalized.isEmpty else { return }
+        homeURLString = normalized.joined(separator: ", ")
         loadHome()
     }
 
@@ -156,6 +268,9 @@ struct WebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        // Picture-in-picture, including auto-PiP when leaving the app.
+        config.allowsPictureInPictureMediaPlayback = true
+        config.canStartPictureInPictureAutomaticallyFromInline = true
         config.websiteDataStore = .default() // persistent: keeps login state
 
         // Report play/pause so the screen stays awake while watching.
@@ -224,6 +339,7 @@ struct WebView: UIViewRepresentable {
         let splashScript = WKUserScript(
             source: """
             (function() {
+              try { if (localStorage.getItem('kubbAdFilter') === 'off') return; } catch (e) {}
               // Pre-hide known splash-ad containers via CSS so they
               // never flash on screen in the first place.
               function injectCSS() {
@@ -489,6 +605,33 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(starScript)
         config.userContentController.add(context.coordinator, name: "menu")
 
+        // Report main-video progress for resume memory. All frames:
+        // the player may live in an iframe.
+        let progressScript = WKUserScript(
+            source: """
+            (function() {
+              setInterval(function() {
+                var vs = document.querySelectorAll('video');
+                var best = null;
+                for (var i = 0; i < vs.length; i++) {
+                  var v = vs[i];
+                  if (v.duration > 60 && !v.paused &&
+                      (!best || v.clientWidth > best.clientWidth)) best = v;
+                }
+                if (best && best.currentTime > 10 &&
+                    window.webkit && window.webkit.messageHandlers.progress) {
+                  window.webkit.messageHandlers.progress.postMessage(
+                    best.currentTime + ',' + best.duration);
+                }
+              }, 5000);
+            })();
+            """,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: false
+        )
+        config.userContentController.addUserScript(progressScript)
+        config.userContentController.add(context.coordinator, name: "progress")
+
         // Kill pre-roll ads before playback:
         // - auto-click 跳过/跳过广告 controls, hide ad overlays/countdowns
         // - ad *videos* (short clip in the main player before the real
@@ -499,6 +642,7 @@ struct WebView: UIViewRepresentable {
         let prerollScript = WKUserScript(
             source: """
             (function() {
+              try { if (localStorage.getItem('kubbAdFilter') === 'off') return; } catch (e) {}
               var AD_TEXT = /跳过广告|关闭广告|广告剩余|广告.*\\d+\\s*秒|\\d+\\s*秒.*(广告|跳过)|skip\\s*ad/i;
               var SKIP_TEXT = /^(跳过|跳过广告|关闭广告|我知道了|skip|skip\\s*ad)$/i;
               var AD_CLASS = /pre[-_]?roll|video[-_]?ad|ad[-_]?(overlay|layer|mask|skip|count|container|wrap)|ads[-_]?(overlay|layer)/i;
@@ -705,7 +849,7 @@ struct WebView: UIViewRepresentable {
 
         model.webView = webView
         model.beginLoading()
-        webView.load(URLRequest(url: model.homeURL))
+        webView.load(URLRequest(url: model.initialURL()))
         return webView
     }
 
@@ -771,6 +915,7 @@ struct WebView: UIViewRepresentable {
             refreshControl?.endRefreshing()
             // Fallback: fade the loading overlay shortly after load
             // finishes even if the content-ready signal was missed.
+            model?.noteLoadFinished()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak model] in
                 model?.hideSplash()
             }
@@ -785,6 +930,8 @@ struct WebView: UIViewRepresentable {
                      didFailProvisionalNavigation navigation: WKNavigation!,
                      withError error: Error) {
             refreshControl?.endRefreshing()
+            // Domain failover: try the next mirror before giving up.
+            if model?.tryNextDomain() == true { return }
             DispatchQueue.main.async { [weak model] in model?.hideSplash() }
         }
 
@@ -812,6 +959,12 @@ struct WebView: UIViewRepresentable {
             case "menu":
                 DispatchQueue.main.async { [weak model] in
                     model?.showMenu = true
+                }
+            case "progress":
+                let parts = body.split(separator: ",").compactMap { Double($0) }
+                guard parts.count == 2 else { return }
+                DispatchQueue.main.async { [weak model] in
+                    model?.saveProgress(time: parts[0], duration: parts[1])
                 }
             case "fullscreen":
                 DispatchQueue.main.async { [weak model] in

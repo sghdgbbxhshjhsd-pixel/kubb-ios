@@ -50,6 +50,9 @@ struct ContentView: View {
                 showDomainAlert = true
             }
             Button("清除缓存（保留登录）") { model.clearCache() }
+            Button(model.adFilterEnabled ? "广告过滤：开（点按关闭）" : "广告过滤：关（点按开启）") {
+                model.toggleAdFilter()
+            }
             Button("取消", role: .cancel) {}
         }
         .alert("更换域名", isPresented: $showDomainAlert) {
@@ -60,7 +63,7 @@ struct ContentView: View {
             Button("确定") { model.changeHome(to: domainInput) }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("网站换域名时在这里改，填域名或完整网址都可以。")
+            Text("网站换域名时在这里改。可填多个域名，用逗号分隔，第一个打不开时自动切换到下一个。")
         }
     }
 
