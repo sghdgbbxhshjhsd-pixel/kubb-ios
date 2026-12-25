@@ -11,8 +11,14 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .top) {
+                Color.black.ignoresSafeArea()
+
+                // Respect the top safe area so the site's nav bar sits
+                // below the status bar / Dynamic Island instead of under
+                // it. Bottom/leading/trailing stay full-bleed: the site
+                // has its own bottom tab bar.
                 WebView(model: model)
-                    .ignoresSafeArea()
+                    .ignoresSafeArea(.container, edges: [.bottom, .leading, .trailing])
 
                 if model.isLoading && model.progress < 1 {
                     ProgressView(value: model.progress)
@@ -43,6 +49,8 @@ struct ContentView: View {
         } message: {
             Text("网站换域名时在这里改，填域名或完整网址都可以。")
         }
+        // Site is dark; keep status bar text light on the black backdrop.
+        .preferredColorScheme(.dark)
     }
 
     /// Small draggable button; tap opens the menu. Kept semi-transparent

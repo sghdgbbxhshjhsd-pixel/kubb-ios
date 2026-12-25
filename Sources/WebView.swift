@@ -96,6 +96,11 @@ struct WebView: UIViewRepresentable {
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         webView.scrollView.alwaysBounceVertical = true
+        // SwiftUI already insets the web view below the status bar;
+        // stop UIKit from adding a second inset inside the scroll view.
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.backgroundColor = .black
+        webView.scrollView.backgroundColor = .black
         // Mobile Safari UA so the site serves its phone layout.
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
