@@ -350,9 +350,12 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(readyScript)
         config.userContentController.add(context.coordinator, name: "ready")
 
-        // Kill pre-roll ads before playback: auto-click 跳过/跳过广告
-        // controls and hide ad overlays/countdowns over the player.
-        // Never hides anything containing the <video> itself.
+        // Kill pre-roll ads before playback:
+        // - auto-click 跳过/跳过广告 controls, hide ad overlays/countdowns
+        // - ad *videos* (short clip in the main player before the real
+        //   content) get muted, sped up and seeked to the end
+        // Never hides anything containing the <video> itself, and restores
+        // rate/mute when the real (long) content starts.
         // All frames: the player may live in an iframe.
         let prerollScript = WKUserScript(
             source: """
@@ -406,6 +409,45 @@ struct WebView: UIViewRepresentable {
                   }
                 }
               }
+              // --- ad video skipper ---
+              // A short clip (<=60s) in the biggest player is a pre-roll
+              // ad; real episodes/movies are far longer. Mute it, run it
+              // at 16x and seek to the end so the player moves on to the
+              // content. Restore rate/mute when long content starts.
+              var adMuted = false, adSped = false;
+              function mainVideo() {
+                var vids = document.querySelectorAll('video');
+                var best = null, bestArea = 0;
+                for (var i = 0; i < vids.length; i++) {
+                  var r = vids[i].getBoundingClientRect();
+                  var area = r.width * r.height;
+                  if (area > bestArea) { bestArea = area; best = vids[i]; }
+                }
+                return best;
+              }
+              function checkVideo() {
+                var v = mainVideo();
+                if (!v || !isFinite(v.duration) || v.duration <= 0) return;
+                if (v.duration <= 60) {
+                  if (!v.muted) { v.muted = true; adMuted = true; }
+                  if (v.playbackRate !== 16) {
+                    try { v.playbackRate = 16; adSped = true; } catch (e) {}
+                  }
+                  if (!v.seeking && v.currentTime < v.duration - 1) {
+                    try { v.currentTime = v.duration - 0.1; } catch (e) {}
+                  }
+                } else {
+                  if (adSped) {
+                    try { v.playbackRate = 1; } catch (e) {}
+                    adSped = false;
+                  }
+                  if (adMuted) { v.muted = false; adMuted = false; }
+                }
+              }
+              document.addEventListener('loadedmetadata', checkVideo, true);
+              document.addEventListener('durationchange', checkVideo, true);
+              document.addEventListener('play', checkVideo, true);
+              document.addEventListener('timeupdate', checkVideo, true);
               var timer = null;
               function schedule() {
                 if (timer) return;
