@@ -361,7 +361,7 @@ struct WebView: UIViewRepresentable {
             source: """
             (function() {
               var AD_TEXT = /跳过广告|关闭广告|广告剩余|广告.*\\d+\\s*秒|\\d+\\s*秒.*(广告|跳过)|skip\\s*ad/i;
-              var SKIP_TEXT = /^(跳过|跳过广告|关闭广告|skip|skip\\s*ad)$/i;
+              var SKIP_TEXT = /^(跳过|跳过广告|关闭广告|我知道了|skip|skip\\s*ad)$/i;
               var AD_CLASS = /pre[-_]?roll|video[-_]?ad|ad[-_]?(overlay|layer|mask|skip|count|container|wrap)|ads[-_]?(overlay|layer)/i;
               function text(el) {
                 return (el.textContent || '').replace(/\\s+/g, '').trim();
@@ -394,18 +394,20 @@ struct WebView: UIViewRepresentable {
               // text, not the player).
               var AD_CARD_CLASS = /(^|[-_])ad([-_]|$)|advert|banner[-_]?ad|ad[-_]?banner/i;
               function cardOf(label) {
-                var p = label.parentElement, best = null;
-                while (p && p !== document.body) {
+                var p = label.parentElement, best = null, hops = 0;
+                while (p && p !== document.body && hops < 3) {
                   if (p.querySelector('video')) break;
                   var r = p.getBoundingClientRect();
                   var t = text(p);
                   if (r.width >= innerWidth * 0.6 &&
-                      r.height <= innerHeight * 0.45 &&
-                      p.querySelector('img') && t.length < 120) {
+                      r.height <= 180 &&
+                      p.querySelectorAll('img').length === 1 &&
+                      t.length < 60) {
                     best = p;
                   }
-                  if (t.length >= 200) break;
+                  if (t.length >= 80) break;
                   p = p.parentElement;
+                  hops++;
                 }
                 return best;
               }
@@ -422,10 +424,10 @@ struct WebView: UIViewRepresentable {
                     continue;
                   }
                   if (AD_CARD_CLASS.test(classOf(el)) &&
-                      el.querySelector('img') && !el.querySelector('video')) {
+                      el.querySelector('img') && !el.querySelector('video') &&
+                      t.length < 60) {
                     var r = el.getBoundingClientRect();
-                    if (r.width >= innerWidth * 0.5 &&
-                        r.height <= innerHeight * 0.45) {
+                    if (r.width >= innerWidth * 0.5 && r.height <= 180) {
                       hide(el);
                       continue;
                     }
