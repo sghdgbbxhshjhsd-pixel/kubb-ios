@@ -37,41 +37,6 @@ struct ContentView: View {
                         .transition(.opacity)
                 }
 
-                if model.touchLocked {
-                    // Blocks page touches while watching. Escape hatches:
-                    // big unlock button above the tab bar, or long-press
-                    // anywhere for 1 second. Lock state is not persisted,
-                    // so relaunching the app also unlocks.
-                    Color.black.opacity(0.001)
-                        .contentShape(Rectangle())
-                        .ignoresSafeArea()
-                        .onLongPressGesture(minimumDuration: 1.0) {
-                            model.touchLocked = false
-                        }
-                    VStack {
-                        Spacer()
-                        HStack {
-                            Button {
-                                model.touchLocked = false
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "lock.open.fill")
-                                    Text("解锁")
-                                        .font(.system(size: 15, weight: .semibold))
-                                }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 18)
-                                .frame(height: 52)
-                                .background(Capsule().fill(Color.orange.opacity(0.92)))
-                                .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
-                            }
-                            Spacer()
-                        }
-                        .padding(.leading, 16)
-                        .padding(.bottom, 110)
-                    }
-                    .zIndex(10)
-                }
             }
             .animation(.easeOut(duration: 0.25), value: model.showSplash)
         }
@@ -94,7 +59,6 @@ struct ContentView: View {
                    : "睡眠定时：\(model.sleepMinutes)分钟后暂停（点按切换）") {
                 model.cycleSleepTimer()
             }
-            Button("防误触锁定") { model.touchLocked = true }
             Button("取消", role: .cancel) {}
         }
         .alert("更换域名", isPresented: $showDomainAlert) {

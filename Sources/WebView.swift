@@ -117,10 +117,9 @@ final class WebViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Sleep timer / touch lock / lock-screen controls
+    // MARK: - Sleep timer / lock-screen controls
 
     @Published var sleepMinutes: Int = 0
-    @Published var touchLocked: Bool = false
     private var sleepWork: DispatchWorkItem?
 
     func cycleSleepTimer() {
@@ -238,6 +237,22 @@ final class WebViewModel: ObservableObject {
     func reload() {
         beginLoading()
         webView?.reload()
+    }
+
+    /// Edge-swipe back: history if there is any, otherwise home
+    /// (resume launch opens straight on the play page, no history).
+    func goBackOrHome() {
+        if let webView, webView.canGoBack {
+            webView.goBack()
+        } else {
+            loadHome()
+        }
+    }
+
+    func goForward() {
+        if let webView, webView.canGoForward {
+            webView.goForward()
+        }
     }
 
     /// Accept "kubb.tv", a full URL, or several domains separated by
@@ -972,6 +987,16 @@ struct WebView: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
+        let backEdge = UIScreenEdgePanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleBackEdge(_:)))
+        backEdge.edges = .left
+        webView.addGestureRecognizer(backEdge)
+        let forwardEdge = UIScreenEdgePanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleForwardEdge(_:)))
+        forwardEdge.edges = .right
+        webView.addGestureRecognizer(forwardEdge)
         webView.scrollView.alwaysBounceVertical = true
         // SwiftUI already insets the web view below the status bar;
         // stop UIKit from adding a second inset inside the scroll view.
@@ -1085,6 +1110,18 @@ struct WebView: UIViewRepresentable {
 
         // MARK: - Playback state (keep screen awake while watching)
         // MARK: - Header color (backdrop behind the status bar)
+
+        @objc func handleBackEdge(_ gesture: UIScreenEdgePanGestureRecognizer) {
+            guard gesture.state == .ended else { return }
+            let dx = gesture.translation(in: gesture.view).x
+            if dx > 60 { model.goBackOrHome() }
+        }
+
+        @objc func handleForwardEdge(_ gesture: UIScreenEdgePanGestureRecognizer) {
+            guard gesture.state == .ended else { return }
+            let dx = gesture.translation(in: gesture.view).x
+            if dx < -60 { model.goForward() }
+        }
 
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
