@@ -1118,9 +1118,10 @@ struct WebView: UIViewRepresentable {
         }
 
         @objc func handleForwardEdge(_ gesture: UIScreenEdgePanGestureRecognizer) {
+            // User preference: swiping from either edge goes back.
             guard gesture.state == .ended else { return }
             let dx = gesture.translation(in: gesture.view).x
-            if dx < -60 { model.goForward() }
+            if dx < -60 { model.goBackOrHome() }
         }
 
         func userContentController(_ userContentController: WKUserContentController,
