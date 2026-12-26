@@ -4,13 +4,13 @@ struct ContentView: View {
     @StateObject private var model = WebViewModel()
     @State private var showDomainAlert = false
     @State private var showStats = false
-    @State private var showRecent = false
     @State private var showIntro = false
     @State private var introInput = ""
     @State private var introCurrent = 0
     @State private var domainInput = ""
-    @State private var buttonOffset: CGSize = .zero
-    @State private var dragStartOffset: CGSize = .zero
+    @State private var buttonPos: CGPoint? = nil
+    @State private var dragStartPos: CGPoint? = nil
+    @State private var buttonDocked = true
     @State private var pulse = false
 
     var body: some View {
@@ -48,50 +48,9 @@ struct ContentView: View {
         // Status bar text follows the site theme (light text on dark
         // header, dark text if the site switches to a light theme).
         .preferredColorScheme(model.backdropIsDark ? .dark : .light)
-        .confirmationDialog("酷播", isPresented: $model.showMenu, titleVisibility: .visible) {
-            if model.hasResume {
-
-                Button(model.resumeLabel) { model.continueWatching() }
-
-            }
-
-            Button("回首页") { model.loadHome() }
-            Button("刷新") { model.reload() }
-            Button("更换域名") {
-                domainInput = model.homeURLString
-                showDomainAlert = true
-            }
-            Button("清除缓存（保留登录）") { model.clearCache() }
-            Button(model.adFilterEnabled ? "广告过滤：开（点按关闭）" : "广告过滤：关（点按开启）") {
-                model.toggleAdFilter()
-            }
-            Button(model.sleepMinutes == 0
-                   ? "睡眠定时：关（点按设置）"
-                   : "睡眠定时：\(model.sleepMinutes)分钟后暂停（点按切换）") {
-                model.cycleSleepTimer()
-            }
-            if !model.recentList.isEmpty {
-                Button("最近观看") { showRecent = true }
-            }
-            Button("片头跳过设置") {
-                model.fetchIntroSetting { saved, cur in
-                    introInput = saved.map(String.init) ?? ""
-                    introCurrent = cur
-                    showIntro = true
-                }
-            }
-            Button("观影统计") { showStats = true }
-            Button("取消", role: .cancel) {}
-        }
-        .confirmationDialog("最近观看", isPresented: $showRecent,
-                            titleVisibility: .visible) {
-            ForEach(model.recentList.prefix(10)) { entry in
-                Button(entry.label) { model.openRecent(entry) }
-            }
-            Button("清空最近观看", role: .destructive) {
-                model.clearRecent()
-            }
-            Button("取消", role: .cancel) {}
+        .sheet(isPresented: $model.showMenu) {
+            menuSheet
+                .presentationDetents([.medium, .large])
         }
         .alert("片头跳过设置", isPresented: $showIntro) {
             TextField("跳过秒数，如 90", text: $introInput)
@@ -127,6 +86,110 @@ struct ContentView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("网站换域名时在这里改。可填多个域名，用逗号分隔，第一个打不开时自动切换到下一个。")
+        }
+    }
+
+    /// Grouped menu panel: watching / app / stats.
+    private var menuSheet: some View {
+        NavigationStack {
+            List {
+                Section("观看") {
+                    if model.hasResume {
+                        Button {
+                            model.showMenu = false
+                            model.continueWatching()
+                        } label: {
+                            Label(model.resumeLabel, systemImage: "play.fill")
+                        }
+                    }
+                    ForEach(model.recentList.prefix(10)) { entry in
+                        Button {
+                            model.showMenu = false
+                            model.openRecent(entry)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.title)
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Text("看到 \(Int(entry.time / max(entry.duration, 1) * 100))%")
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    if !model.recentList.isEmpty {
+                        Button(role: .destructive) {
+                            model.clearRecent()
+                            model.showMenu = false
+                        } label: {
+                            Label("清空最近观看", systemImage: "trash")
+                        }
+                    }
+                    Button {
+                        model.showMenu = false
+                        model.fetchIntroSetting { saved, cur in
+                            introInput = saved.map(String.init) ?? ""
+                            introCurrent = cur
+                            DispatchQueue.main.asyncAfter(
+                                deadline: .now() + 0.35) { showIntro = true }
+                        }
+                    } label: {
+                        Label("片头跳过设置", systemImage: "forward.fill")
+                    }
+                }
+                Section("应用") {
+                    Button {
+                        model.showMenu = false
+                        model.loadHome()
+                    } label: { Label("回首页", systemImage: "house") }
+                    Button {
+                        model.showMenu = false
+                        model.reload()
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                    }
+                    Button {
+                        model.showMenu = false
+                        domainInput = model.homeURLString
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 0.35) { showDomainAlert = true }
+                    } label: { Label("更换域名", systemImage: "globe") }
+                    Button {
+                        model.showMenu = false
+                        model.clearCache()
+                    } label: {
+                        Label("清除缓存（保留登录）",
+                              systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    Button {
+                        model.toggleAdFilter()
+                    } label: {
+                        Label(model.adFilterEnabled
+                              ? "广告过滤：开（点按关闭）"
+                              : "广告过滤：关（点按开启）",
+                              systemImage: "shield")
+                    }
+                    Button {
+                        model.cycleSleepTimer()
+                    } label: {
+                        Label(model.sleepMinutes == 0
+                              ? "睡眠定时：关（点按设置）"
+                              : "睡眠定时：\(model.sleepMinutes)分钟后暂停（点按切换）",
+                              systemImage: "moon.zzz")
+                    }
+                }
+                Section("统计") {
+                    Button {
+                        model.showMenu = false
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 0.35) { showStats = true }
+                    } label: {
+                        Label("观影统计", systemImage: "chart.bar")
+                    }
+                }
+            }
+            .navigationTitle("酷播")
+            .navigationBarTitleDisplayMode(.inline)
         }
     }
 
@@ -172,33 +235,45 @@ struct ContentView: View {
         .onAppear { pulse = true }
     }
 
-    /// Small draggable button; tap opens the menu. Kept semi-transparent
-    /// so it does not fight with the site's own UI.
+    /// Draggable menu button. On release it snaps to the nearest
+    /// screen edge and docks half-hidden so it stops covering posters
+    /// and text; tap still opens the menu, dragging undocks it.
     private func menuButton(in size: CGSize) -> some View {
-        Image(systemName: "play.circle.fill")
+        let defaultPos = CGPoint(x: size.width - 2, y: size.height - 90)
+        let pos = buttonPos ?? defaultPos
+        return Image(systemName: "play.circle.fill")
             .font(.system(size: 34))
-            .foregroundStyle(.white.opacity(0.85))
+            .foregroundStyle(.white.opacity(buttonDocked ? 0.55 : 0.9))
             .shadow(color: .black.opacity(0.4), radius: 4, x: 0, y: 1)
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
-            .position(x: size.width - 36 + buttonOffset.width,
-                      y: size.height - 90 + buttonOffset.height)
+            .position(pos)
+            .animation(.easeOut(duration: 0.25), value: buttonPos)
+            .animation(.easeOut(duration: 0.25), value: buttonDocked)
             .gesture(
                 DragGesture(minimumDistance: 8)
                     .onChanged { value in
-                        buttonOffset = CGSize(
-                            width: dragStartOffset.width + value.translation.width,
-                            height: dragStartOffset.height + value.translation.height
-                        )
+                        if dragStartPos == nil {
+                            dragStartPos = pos
+                            buttonDocked = false
+                        }
+                        let start = dragStartPos ?? pos
+                        buttonPos = CGPoint(
+                            x: start.x + value.translation.width,
+                            y: start.y + value.translation.height)
                     }
                     .onEnded { _ in
-                        // Clamp inside the screen so it cannot get lost.
-                        let x = min(max(buttonOffset.width, -(size.width - 72)), 0)
-                        let y = min(max(buttonOffset.height, -(size.height - 180)), 40)
-                        buttonOffset = CGSize(width: x, height: y)
-                        dragStartOffset = buttonOffset
+                        let current = buttonPos ?? defaultPos
+                        let snappedX = current.x < size.width / 2
+                            ? 2 : size.width - 2
+                        let clampedY = min(max(current.y, 90),
+                                           size.height - 70)
+                        buttonPos = CGPoint(x: snappedX, y: clampedY)
+                        dragStartPos = nil
+                        buttonDocked = true
                     }
             )
             .onTapGesture { model.showMenu = true }
     }
+
 }
