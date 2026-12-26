@@ -45,6 +45,12 @@ struct ContentView: View {
         // header, dark text if the site switches to a light theme).
         .preferredColorScheme(model.backdropIsDark ? .dark : .light)
         .confirmationDialog("酷播", isPresented: $model.showMenu, titleVisibility: .visible) {
+            if model.hasResume {
+
+                Button(model.resumeLabel) { model.continueWatching() }
+
+            }
+
             Button("回首页") { model.loadHome() }
             Button("刷新") { model.reload() }
             Button("更换域名") {

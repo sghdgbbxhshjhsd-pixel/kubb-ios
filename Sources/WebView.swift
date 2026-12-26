@@ -203,21 +203,36 @@ final class WebViewModel: ObservableObject {
     private var pendingSeekTime: Double?
     private var lastSavedProgress: Double = -1
 
-    /// On launch, reopen the last play page if a recent record exists.
-    func initialURL() -> URL {
+    /// Cold start always lands on the home page (user preference);
+    /// resume is offered from the menu instead of auto-opening.
+    func initialURL() -> URL { homeURL }
+
+    private var resumeRecord: (url: URL, time: Double)? {
         let d = UserDefaults.standard
         guard let urlString = d.string(forKey: "resumeURL"),
               let url = URL(string: urlString),
-              url.host != nil else { return homeURL }
+              url.host != nil else { return nil }
         let t = d.double(forKey: "resumeTime")
         let dur = d.double(forKey: "resumeDuration")
         let at = d.double(forKey: "resumeAt")
         let age = Date().timeIntervalSince1970 - at
         guard t > 30, dur > 60, t < dur - 60, age < 3 * 24 * 3600 else {
-            return homeURL
+            return nil
         }
-        pendingSeekTime = t
-        return url
+        return (url, t)
+    }
+
+    var hasResume: Bool { resumeRecord != nil }
+
+    var resumeLabel: String {
+        let title = UserDefaults.standard.string(forKey: "resumeTitle") ?? ""
+        return title.isEmpty ? "继续观看" : "继续观看：\(title)"
+    }
+
+    func continueWatching() {
+        guard let record = resumeRecord else { return }
+        pendingSeekTime = record.time
+        webView?.load(URLRequest(url: record.url))
     }
 
     func saveProgress(time: Double, duration: Double) {
@@ -253,6 +268,9 @@ final class WebViewModel: ObservableObject {
         d.set(time, forKey: "resumeTime")
         d.set(duration, forKey: "resumeDuration")
         d.set(Date().timeIntervalSince1970, forKey: "resumeAt")
+        if let title = webView?.title, !title.isEmpty {
+            d.set(title, forKey: "resumeTitle")
+        }
     }
 
     private func applyPendingSeek() {
