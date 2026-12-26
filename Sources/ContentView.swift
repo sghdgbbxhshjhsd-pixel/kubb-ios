@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var model = WebViewModel()
     @State private var showDomainAlert = false
+    @State private var showStats = false
     @State private var domainInput = ""
     @State private var buttonOffset: CGSize = .zero
     @State private var dragStartOffset: CGSize = .zero
@@ -59,7 +60,13 @@ struct ContentView: View {
                    : "睡眠定时：\(model.sleepMinutes)分钟后暂停（点按切换）") {
                 model.cycleSleepTimer()
             }
+            Button("观影统计") { showStats = true }
             Button("取消", role: .cancel) {}
+        }
+        .alert("观影统计", isPresented: $showStats) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(model.statsSummary)
         }
         .alert("更换域名", isPresented: $showDomainAlert) {
             TextField("https://www.kubb.tv", text: $domainInput)

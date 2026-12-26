@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 import UIKit
 import MediaPlayer
+import AVFoundation
 
 /// Holds the web view and the home URL so the SwiftUI layer can drive it
 /// (go home / reload / change domain / clear cache).
@@ -150,6 +151,16 @@ final class WebViewModel: ObservableObject {
     func setupRemoteCommands() {
         guard !remoteCommandsReady else { return }
         remoteCommandsReady = true
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil, queue: .main
+        ) { [weak self] note in
+            guard let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey]
+                    as? UInt,
+                  reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+            else { return }
+            self?.evaluateOnMainVideo("v.pause();")
+        }
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.addTarget { [weak self] _ in
             self?.evaluateOnMainVideo("v.play();")
@@ -174,6 +185,17 @@ final class WebViewModel: ObservableObject {
         if let elapsed { info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed }
         if let duration { info[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    var statsSummary: String {
+        let d = UserDefaults.standard
+        func fmt(_ s: Double) -> String {
+            let m = Int(s) / 60
+            return m >= 60 ? "\(m / 60)小时\(m % 60)分钟" : "\(m)分钟"
+        }
+        return "今天看了 \(fmt(d.double(forKey: "statsTodaySeconds")))" +
+            "\n累计 \(fmt(d.double(forKey: "statsTotalSeconds")))" +
+            "，共 \(d.integer(forKey: "statsEpisodes")) 集"
     }
 
     // MARK: - Resume memory (last episode + progress, stored locally)
@@ -208,6 +230,23 @@ final class WebViewModel: ObservableObject {
             return
         }
         guard abs(time - lastSavedProgress) > 4 else { return }
+        // Watch-time stats: each progress report is ~5s of playback.
+        let stats = UserDefaults.standard
+        let dayKey = "statsDay"
+        let today = Calendar.current.startOfDay(for: Date())
+            .timeIntervalSince1970
+        if stats.double(forKey: dayKey) != today {
+            stats.set(today, forKey: dayKey)
+            stats.set(0, forKey: "statsTodaySeconds")
+        }
+        stats.set(stats.double(forKey: "statsTodaySeconds") + 5,
+                  forKey: "statsTodaySeconds")
+        stats.set(stats.double(forKey: "statsTotalSeconds") + 5,
+                  forKey: "statsTotalSeconds")
+        if stats.string(forKey: "resumeURL") != url.absoluteString {
+            stats.set(stats.integer(forKey: "statsEpisodes") + 1,
+                      forKey: "statsEpisodes")
+        }
         lastSavedProgress = time
         let d = UserDefaults.standard
         d.set(url.absoluteString, forKey: "resumeURL")
@@ -794,6 +833,99 @@ struct WebView: UIViewRepresentable {
             forMainFrameOnly: false
         )
         config.userContentController.addUserScript(memoryScript)
+
+        // Gestures on the player: double-tap left/right third to seek
+        // -/+10s, long-press for temporary 2x (restores saved rate).
+        let gestureScript = WKUserScript(
+            source: """
+            (function() {
+              function mainVideo() {
+                var vs = document.querySelectorAll('video');
+                var best = null;
+                for (var i = 0; i < vs.length; i++) {
+                  var v = vs[i];
+                  if (v.duration > 60 &&
+                      (!best || v.clientWidth > best.clientWidth)) best = v;
+                }
+                return best;
+              }
+              function toast(text) {
+                var el = document.getElementById('kubb-toast');
+                if (!el) {
+                  el = document.createElement('div');
+                  el.id = 'kubb-toast';
+                  el.style.cssText = 'position:fixed;top:38%;left:50%;' +
+                    'transform:translate(-50%,-50%);z-index:2147483647;' +
+                    'background:rgba(0,0,0,0.65);color:#fff;padding:10px 22px;' +
+                    'border-radius:20px;font-size:17px;pointer-events:none;' +
+                    'transition:opacity 0.25s;';
+                  document.body.appendChild(el);
+                }
+                el.textContent = text;
+                el.style.opacity = '1';
+                clearTimeout(el._t);
+                el._t = setTimeout(function() { el.style.opacity = '0'; }, 700);
+              }
+              var lastTap = 0, lastX = 0, pressTimer = null, holding = false;
+              var startX = 0, startY = 0;
+              document.addEventListener('touchstart', function(e) {
+                var v = mainVideo();
+                if (!v || e.touches.length !== 1) return;
+                var r = v.getBoundingClientRect();
+                var t = e.touches[0];
+                if (t.clientX < r.left || t.clientX > r.right ||
+                    t.clientY < r.top || t.clientY > r.bottom) return;
+                startX = t.clientX; startY = t.clientY;
+                pressTimer = setTimeout(function() {
+                  holding = true;
+                  try { v.playbackRate = 2; } catch (err) {}
+                  toast('2x');
+                }, 500);
+              }, true);
+              document.addEventListener('touchmove', function(e) {
+                if (!pressTimer) return;
+                var t = e.touches[0];
+                if (Math.abs(t.clientX - startX) > 12 ||
+                    Math.abs(t.clientY - startY) > 12) {
+                  clearTimeout(pressTimer); pressTimer = null;
+                }
+              }, true);
+              document.addEventListener('touchend', function(e) {
+                if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+                var v = mainVideo();
+                if (!v) return;
+                if (holding) {
+                  holding = false;
+                  var saved = parseFloat(localStorage.getItem('kubbRate') || '1');
+                  try { v.playbackRate = (saved >= 0.25 && saved <= 4) ? saved : 1; } catch (err) {}
+                  return;
+                }
+                var t = e.changedTouches[0];
+                var r = v.getBoundingClientRect();
+                if (t.clientY < r.top || t.clientY > r.bottom) return;
+                var now = Date.now();
+                if (now - lastTap < 320 && Math.abs(t.clientX - lastX) < 80) {
+                  var third = r.width / 3;
+                  if (t.clientX < r.left + third) {
+                    v.currentTime = Math.max(0, v.currentTime - 10);
+                    toast('-10s');
+                    e.preventDefault(); e.stopPropagation();
+                  } else if (t.clientX > r.right - third) {
+                    v.currentTime = Math.min(v.duration - 1, v.currentTime + 10);
+                    toast('+10s');
+                    e.preventDefault(); e.stopPropagation();
+                  }
+                  lastTap = 0;
+                } else {
+                  lastTap = now; lastX = t.clientX;
+                }
+              }, true);
+            })();
+            """,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: false
+        )
+        config.userContentController.addUserScript(gestureScript)
 
         // Kill pre-roll ads before playback:
         // - auto-click 跳过/跳过广告 controls, hide ad overlays/countdowns
