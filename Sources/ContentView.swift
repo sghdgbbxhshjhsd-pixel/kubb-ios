@@ -4,6 +4,10 @@ struct ContentView: View {
     @StateObject private var model = WebViewModel()
     @State private var showDomainAlert = false
     @State private var showStats = false
+    @State private var showRecent = false
+    @State private var showIntro = false
+    @State private var introInput = ""
+    @State private var introCurrent = 0
     @State private var domainInput = ""
     @State private var buttonOffset: CGSize = .zero
     @State private var dragStartOffset: CGSize = .zero
@@ -66,8 +70,48 @@ struct ContentView: View {
                    : "睡眠定时：\(model.sleepMinutes)分钟后暂停（点按切换）") {
                 model.cycleSleepTimer()
             }
+            if !model.recentList.isEmpty {
+                Button("最近观看") { showRecent = true }
+            }
+            Button("片头跳过设置") {
+                model.fetchIntroSetting { saved, cur in
+                    introInput = saved.map(String.init) ?? ""
+                    introCurrent = cur
+                    showIntro = true
+                }
+            }
             Button("观影统计") { showStats = true }
             Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("最近观看", isPresented: $showRecent,
+                            titleVisibility: .visible) {
+            ForEach(model.recentList.prefix(10)) { entry in
+                Button(entry.label) { model.openRecent(entry) }
+            }
+            Button("清空最近观看", role: .destructive) {
+                model.clearRecent()
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("片头跳过设置", isPresented: $showIntro) {
+            TextField("跳过秒数，如 90", text: $introInput)
+                .keyboardType(.numberPad)
+            Button("保存") {
+                if let s = Int(introInput), s > 0 {
+                    model.setIntroSetting(seconds: s)
+                }
+            }
+            if introCurrent > 0 {
+                Button("用当前进度（\(introCurrent)秒）") {
+                    model.setIntroSetting(seconds: introCurrent)
+                }
+            }
+            Button("清除本剧设置", role: .destructive) {
+                model.setIntroSetting(seconds: nil)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只对当前这部剧生效，每集打开自动跳到这个秒数。手动拖过片头也会自动记住，这里可以改。")
         }
         .alert("观影统计", isPresented: $showStats) {
             Button("好", role: .cancel) {}

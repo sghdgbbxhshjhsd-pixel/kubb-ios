@@ -203,6 +203,59 @@ final class WebViewModel: ObservableObject {
     private var pendingSeekTime: Double?
     private var lastSavedProgress: Double = -1
 
+    struct ResumeEntry: Codable, Identifiable {
+        var key: String
+        var title: String
+        var url: String
+        var time: Double
+        var duration: Double
+        var at: Double
+        var id: String { key }
+        var label: String {
+            let pct = duration > 0 ? Int(time / duration * 100) : 0
+            return "\(title) · \(pct)%"
+        }
+    }
+
+    /// Same normalization the intro-skip script uses, so one show
+    /// keeps one record across episodes.
+    static func showKey(forTitle title: String) -> String {
+        var t = title
+        t = t.replacingOccurrences(
+            of: "第\\s*\\d+\\s*[集话期]", with: "",
+            options: .regularExpression)
+        t = t.replacingOccurrences(
+            of: "\\d+", with: "", options: .regularExpression)
+        t = t.replacingOccurrences(
+            of: "[\\s\\-_\\|·:：]+", with: "",
+            options: .regularExpression)
+        return String(t.prefix(40))
+    }
+
+    var recentList: [ResumeEntry] {
+        guard let data = UserDefaults.standard.data(forKey: "resumeList"),
+              let list = try? JSONDecoder().decode(
+                [ResumeEntry].self, from: data) else { return [] }
+        let cutoff = Date().timeIntervalSince1970 - 30 * 24 * 3600
+        return list.filter { $0.at > cutoff && $0.time > 30 }
+    }
+
+    private func storeRecentList(_ list: [ResumeEntry]) {
+        if let data = try? JSONEncoder().encode(Array(list.prefix(20))) {
+            UserDefaults.standard.set(data, forKey: "resumeList")
+        }
+    }
+
+    func openRecent(_ entry: ResumeEntry) {
+        guard let url = URL(string: entry.url) else { return }
+        pendingSeekTime = entry.time
+        webView?.load(URLRequest(url: url))
+    }
+
+    func clearRecent() {
+        UserDefaults.standard.removeObject(forKey: "resumeList")
+    }
+
     /// Cold start always lands on the home page (user preference);
     /// resume is offered from the menu instead of auto-opening.
     func initialURL() -> URL { homeURL }
@@ -241,6 +294,8 @@ final class WebViewModel: ObservableObject {
             // Finished: clear the record so next launch goes home.
             let d = UserDefaults.standard
             d.removeObject(forKey: "resumeURL")
+            let key = Self.showKey(forTitle: webView?.title ?? "")
+            storeRecentList(recentList.filter { $0.key != key })
             lastSavedProgress = -1
             return
         }
@@ -270,7 +325,78 @@ final class WebViewModel: ObservableObject {
         d.set(Date().timeIntervalSince1970, forKey: "resumeAt")
         if let title = webView?.title, !title.isEmpty {
             d.set(title, forKey: "resumeTitle")
+            let cleanTitle = title
+                .replacingOccurrences(of: "-酷播", with: "")
+                .replacingOccurrences(of: "_酷播", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            let entry = ResumeEntry(
+                key: Self.showKey(forTitle: title),
+                title: cleanTitle,
+                url: url.absoluteString,
+                time: time, duration: duration,
+                at: Date().timeIntervalSince1970)
+            var list = recentList.filter { $0.key != entry.key }
+            list.insert(entry, at: 0)
+            storeRecentList(list)
         }
+    }
+
+    // MARK: - Manual intro-skip setting (per show, stored in page)
+
+    /// Returns (current saved seconds or nil, current playback seconds).
+    func fetchIntroSetting(
+        completion: @escaping (Int?, Int) -> Void
+    ) {
+        let js = """
+        (function(){
+          var t = document.title || '';
+          t = t.replace(/第\\s*\\d+\\s*[集话期]/g,'')
+               .replace(/\\d+/g,'')
+               .replace(/[\\s\\-_\\|·:：]+/g,'').slice(0,40);
+          var map = {};
+          try { map = JSON.parse(localStorage.getItem('kubbIntro') || '{}'); }
+          catch (e) {}
+          var vs = document.querySelectorAll('video'), cur = 0;
+          for (var i = 0; i < vs.length; i++) {
+            if (vs[i].duration > 60) cur = Math.floor(vs[i].currentTime);
+          }
+          return JSON.stringify({saved: map[t] || 0, cur: cur});
+        })()
+        """
+        webView?.evaluateJavaScript(js) { result, _ in
+            var saved: Int? = nil
+            var cur = 0
+            if let s = result as? String,
+               let data = s.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data)
+                   as? [String: Any] {
+                let v = (obj["saved"] as? NSNumber)?.intValue ?? 0
+                saved = v > 0 ? v : nil
+                cur = (obj["cur"] as? NSNumber)?.intValue ?? 0
+            }
+            completion(saved, cur)
+        }
+    }
+
+    /// seconds == nil clears the setting for the current show.
+    func setIntroSetting(seconds: Int?) {
+        let value = seconds.map(String.init) ?? "null"
+        let js = """
+        (function(){
+          var t = document.title || '';
+          t = t.replace(/第\\s*\\d+\\s*[集话期]/g,'')
+               .replace(/\\d+/g,'')
+               .replace(/[\\s\\-_\\|·:：]+/g,'').slice(0,40);
+          var map = {};
+          try { map = JSON.parse(localStorage.getItem('kubbIntro') || '{}'); }
+          catch (e) {}
+          var v = \(value);
+          if (v === null) { delete map[t]; } else { map[t] = v; }
+          try { localStorage.setItem('kubbIntro', JSON.stringify(map)); }
+          catch (e) {}
+        })()
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
     private func applyPendingSeek() {
