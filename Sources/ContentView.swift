@@ -170,10 +170,12 @@ struct ContentView: View {
                               systemImage: "shield")
                     }
                     Button {
-                        model.cyclePageMode()
+                        model.toggleDesktopMode()
                     } label: {
-                        Label("网页版本：\(model.pageMode.label)（点按切换）",
-                              systemImage: model.pageMode == .desktop
+                        Label(model.desktopMode
+                              ? "网页版本：电脑版（点按切换手机版）"
+                              : "网页版本：手机版（点按切换电脑版）",
+                              systemImage: model.desktopMode
                               ? "desktopcomputer" : "iphone")
                     }
                     Button {

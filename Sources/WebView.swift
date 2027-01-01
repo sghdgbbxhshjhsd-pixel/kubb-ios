@@ -82,12 +82,6 @@ final class WebViewModel: ObservableObject {
     private var loadingHome = false
 
     func loadHome() {
-        // Home is always the mobile page outside manual desktop.
-        if pageMode != .desktop {
-            inDesktopList = false
-            pendingRouteTarget = nil
-            webView?.customUserAgent = Self.mobileUA
-        }
         beginLoading()
         domainAttempt = 0
         loadingHome = true
@@ -105,7 +99,6 @@ final class WebViewModel: ObservableObject {
 
     func noteLoadFinished() {
         loadingHome = false
-        noteRouteLoadFinished()
         applyPendingSeek()
     }
 
@@ -125,191 +118,32 @@ final class WebViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Page mode: hybrid (default) / mobile / desktop
+    // MARK: - Mobile / desktop page switch
     //
-    // Hybrid: the mobile page everywhere (home / play / detail,
-    // the v1.0.28 behaviour), except category list pages, which
-    // load the desktop page because its lists are complete (the
-    // mobile template drops freshly updated shows from 最近更新，
-    // confirmed on device 2027-01-01). Mobile list /list/<slug>
-    // maps to desktop /<slug> (same slugs both sides, verified in
-    // the site bundles); only the list area is reflowed to a phone
-    // layout. Leaving the list (card tap -> /play/<key>, home,
-    // anything else) switches back to the mobile page. Manual
-    // mobile / desktop remain as fallbacks; manual desktop is the
-    // plain 1280px-scaled page with no reflow. The v1.0.30/31
-    // whole-site desktop reflow is gone: it broke the home page.
+    // Default stays the mobile page (layout built for the phone).
+    // Desktop mode swaps in a Mac Safari UA for users who find the
+    // mobile list incomplete; the viewport script below scales the
+    // wide desktop layout down to the phone width.
 
     static let mobileUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
     static let desktopUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 
-    enum PageMode: String {
-        case hybrid, mobile, desktop
-        var label: String {
-            switch self {
-            case .hybrid: return "混合（列表用电脑版）"
-            case .mobile: return "手机版"
-            case .desktop: return "电脑版"
-            }
-        }
-    }
+    @Published var desktopMode: Bool =
+        UserDefaults.standard.bool(forKey: "desktopMode")
 
-    @Published var pageMode: PageMode =
-        PageMode(rawValue: UserDefaults.standard.string(
-            forKey: "pageMode") ?? "") ?? .hybrid
+    var userAgent: String { desktopMode ? Self.desktopUA : Self.mobileUA }
 
-    /// True while the web view carries the desktop UA for a
-    /// category list page in hybrid mode.
-    private var inDesktopList = false
-    /// Route reports are ignored while a mode-switch load is in
-    /// flight, so the old page cannot bounce the switch back.
-    private var pendingRouteTarget: String?
-    private var pendingRouteDeadline = Date.distantPast
-
-    static let categorySlugs: Set<String> = [
-        "movie", "drama", "variety", "anime", "sport",
-        "documentary", "chinese", "games", "news", "yule",
-        "life", "music", "fashion", "tech",
-    ]
-
-    var userAgent: String {
-        pageMode == .desktop ? Self.desktopUA : Self.mobileUA
-    }
-
-    private var baseHost: String {
-        var host = homeHost
-        if host.hasPrefix("www.") { host = String(host.dropFirst(4)) }
-        if host.hasPrefix("m.") { host = String(host.dropFirst(2)) }
-        return host
-    }
-    private var desktopHost: String { "www." + baseHost }
-    private var mobileHost: String { "m." + baseHost }
-
-    private func url(host: String, path: String, query: String?) -> URL? {
-        var c = URLComponents()
-        c.scheme = "https"
-        c.host = host
-        c.path = path.hasPrefix("/") ? path : "/" + path
-        c.query = query
-        return c.url
-    }
-
-    /// Tell the page which mode we are in (per-origin storage;
-    /// re-sent after every full load, the injected script polls).
-    func syncPageModeToPage() {
-        webView?.evaluateJavaScript(
-            "try{localStorage.setItem('kubbPageMode','\(pageMode.rawValue)');}catch(e){}")
-    }
-
-    func cyclePageMode() {
-        switch pageMode {
-        case .hybrid: pageMode = .mobile
-        case .mobile: pageMode = .desktop
-        case .desktop: pageMode = .hybrid
-        }
-        UserDefaults.standard.set(pageMode.rawValue, forKey: "pageMode")
-        inDesktopList = false
-        pendingRouteTarget = nil
-        syncPageModeToPage()
-        let current = webView?.url
-        switch pageMode {
-        case .hybrid:
-            webView?.customUserAgent = Self.mobileUA
-            loadHome()
-        case .mobile:
-            webView?.customUserAgent = Self.mobileUA
-            if let current, let target = mobileEquivalent(of: current) {
-                webView?.load(URLRequest(url: target))
-            } else { loadHome() }
-        case .desktop:
-            webView?.customUserAgent = Self.desktopUA
-            if let current, let target = desktopEquivalent(of: current) {
-                webView?.load(URLRequest(url: target))
-            } else { loadHome() }
-        }
-    }
-
-    private func mobileEquivalent(of url: URL) -> URL? {
-        let parts = url.pathComponents.filter { $0 != "/" }
-        if parts.count == 1, Self.categorySlugs.contains(parts[0]) {
-            return self.url(host: mobileHost,
-                            path: "/list/" + parts[0], query: nil)
-        }
-        return self.url(host: mobileHost, path: url.path,
-                        query: url.query)
-    }
-
-    private func desktopEquivalent(of url: URL) -> URL? {
-        let parts = url.pathComponents.filter { $0 != "/" }
-        if parts.count == 2, parts[0] == "list",
-           Self.categorySlugs.contains(parts[1]) {
-            return self.url(host: desktopHost,
-                            path: "/" + parts[1], query: nil)
-        }
-        return self.url(host: desktopHost, path: url.path,
-                        query: url.query)
-    }
-
-    /// Route watcher reports (SPA pushState included). In hybrid
-    /// mode, category lists go desktop, everything else mobile.
-    func handleRoute(_ urlString: String) {
-        guard pageMode == .hybrid,
-              let url = URL(string: urlString),
-              let host = url.host,
-              host == desktopHost || host == mobileHost
-                || host == baseHost else { return }
-        if pendingRouteTarget != nil {
-            if Date() < pendingRouteDeadline { return }
-            pendingRouteTarget = nil
-        }
-        let parts = url.pathComponents.filter { $0 != "/" }
-        let isMobileList = parts.count == 2 && parts[0] == "list"
-            && Self.categorySlugs.contains(parts[1])
-        let isDesktopList = parts.count == 1
-            && Self.categorySlugs.contains(parts[0])
-        if isDesktopList {
-            guard !inDesktopList,
-                  let target = self.url(host: desktopHost,
-                                        path: "/" + parts[0],
-                                        query: nil) else { return }
-            transition(to: target, desktopList: true)
-        } else if isMobileList {
-            if inDesktopList {
-                // Back from a desktop list lands on the mobile
-                // list entry we came from; staying would bounce
-                // straight back to desktop, so exit to mobile home.
-                guard let target = self.url(host: mobileHost,
-                                            path: "/",
-                                            query: nil) else { return }
-                transition(to: target, desktopList: false)
-            } else {
-                guard let target = self.url(host: desktopHost,
-                                            path: "/" + parts[1],
-                                            query: nil) else { return }
-                transition(to: target, desktopList: true)
-            }
+    func toggleDesktopMode() {
+        desktopMode.toggle()
+        UserDefaults.standard.set(desktopMode, forKey: "desktopMode")
+        webView?.customUserAgent = userAgent
+        // Reload the current page so the site re-serves it in the
+        // other layout; login cookies and recent list are untouched.
+        if webView?.url != nil {
+            reload()
         } else {
-            guard inDesktopList,
-                  let target = self.url(host: mobileHost,
-                                        path: url.path,
-                                        query: url.query) else { return }
-            transition(to: target, desktopList: false)
+            loadHome()
         }
-    }
-
-    private func transition(to target: URL, desktopList: Bool) {
-        inDesktopList = desktopList
-        pendingRouteTarget = target.absoluteString
-        pendingRouteDeadline = Date().addingTimeInterval(10)
-        webView?.customUserAgent =
-            desktopList ? Self.desktopUA : Self.mobileUA
-        beginLoading()
-        webView?.load(URLRequest(url: target))
-    }
-
-    func noteRouteLoadFinished() {
-        pendingRouteTarget = nil
-        syncPageModeToPage()
     }
 
     // MARK: - Sleep timer / lock-screen controls
@@ -442,10 +276,6 @@ final class WebViewModel: ObservableObject {
 
     func openRecent(_ entry: ResumeEntry) {
         guard let url = URL(string: entry.url) else { return }
-        if pageMode != .desktop {
-            inDesktopList = false
-            webView?.customUserAgent = Self.mobileUA
-        }
         pendingSeekTime = entry.time
         webView?.load(URLRequest(url: url))
     }
@@ -482,10 +312,6 @@ final class WebViewModel: ObservableObject {
 
     func continueWatching() {
         guard let record = resumeRecord else { return }
-        if pageMode != .desktop {
-            inDesktopList = false
-            webView?.customUserAgent = Self.mobileUA
-        }
         pendingSeekTime = record.time
         webView?.load(URLRequest(url: record.url))
     }
@@ -1434,96 +1260,31 @@ struct WebView: UIViewRepresentable {
         )
         config.userContentController.addUserScript(prerollScript)
 
-        // Hybrid list pages + manual desktop fallback.
-        // Desktop UA happens in exactly two cases: (a) hybrid
-        // mode on a category list page (/<slug>), where only the
-        // list area is reflowed to a phone layout (three-column
-        // card grid, filter rows as horizontal strips); (b)
-        // manual desktop mode, which is the plain page scaled
-        // from a 1280px viewport, no reflow. The mode lives in
-        // localStorage (native re-sends it after each load) and
-        // this script polls, so a mode switch corrects itself.
-        // Mobile UA pages are untouched. Layout properties only,
-        // nothing hidden; the whole stylesheet is one removable
-        // node (#kubb-list-reflow).
-        let reflowScript = WKUserScript(
+        // Desktop mode: the site serves its wide layout untouched
+        // (no reflow, user order 2027-01-01); pin the viewport to a
+        // desktop width so WKWebView initially scales the whole page
+        // to fit the phone, and force the widest pinch range
+        // (0.1x-10x, user-scalable) over whatever meta the page ships,
+        // so two fingers can shrink it to minimum or blow it up to
+        // maximum. Mobile mode leaves the site's own viewport alone.
+        // Keyed off the UA so SPA navigations keep it without native
+        // state; the guard makes re-applying a no-op while zoomed.
+        let viewportScript = WKUserScript(
             source: """
             (function() {
               if (navigator.userAgent.indexOf('Macintosh') === -1 ||
                   navigator.userAgent.indexOf('iPhone') !== -1) return;
-              var SLUGS = ['movie','drama','variety','anime','sport',
-                'documentary','chinese','games','news','yule','life',
-                'music','fashion','tech'];
-              var CSS = [
-                'html,body{min-width:0!important;overflow-x:hidden!important;}',
-                'body{font-size:14px!important;}',
-                'div,section,aside,main,header,footer,nav,ul,ol,table,iframe{max-width:100%!important;box-sizing:border-box;}',
-                'img,video{max-width:100%!important;}',
-                '.container{width:100%!important;max-width:100%!important;padding-left:10px!important;padding-right:10px!important;box-sizing:border-box;}',
-                '.container.row-2,.container.slug-short{height:auto!important;min-height:0!important;}',
-                // Card list: three phone columns like the mobile page.
-                '.v-place{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;column-gap:8px!important;row-gap:12px!important;width:100%!important;min-height:0!important;justify-content:start!important;}',
-                '.v-c{width:100%!important;height:auto!important;}',
-                '.video-teaser .v-content.list{width:100%!important;height:auto!important;aspect-ratio:216/309;}',
-                '.video-teaser .v-content{min-height:0!important;}',
-                '.video-teaser .poster{width:100%!important;height:100%!important;object-fit:cover;}',
-                '.video-teaser .title-box{padding:6px 2px!important;}',
-                '.video-teaser .title-box .title{width:auto!important;}',
-                '.video-teaser .title-box a{font-size:14px!important;}',
-                '.v-c:hover .teaser-detail.new{width:100%!important;height:auto!important;left:0!important;top:auto!important;}',
-                // Filter rows: one horizontally scrollable strip each.
-                '.medias-selector-container,.medias-selector-expandable-tabs{margin-bottom:10px!important;}',
-                '.medias-selector-container .panel,.medias-selector-expandable-tabs .panel{display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;-webkit-overflow-scrolling:touch;padding-bottom:4px!important;scrollbar-width:none;}',
-                '.medias-selector-container button,.medias-selector-expandable-tabs button{min-width:0!important;width:auto!important;flex:0 0 auto;height:34px!important;padding:4px 10px!important;font-size:14px!important;white-space:nowrap;}',
-                '.medias-selector-container .panel.float-panel,.medias-selector-expandable-tabs .panel.float-panel{width:calc(100vw - 24px)!important;right:0!important;}',
-                '.tabs{display:flex!important;overflow-x:auto!important;-webkit-overflow-scrolling:touch;scrollbar-width:none;}',
-                '.tabs .tab{flex:0 0 auto;white-space:nowrap;}',
-                // Top navigation on the list page: shrink, scroll
-                // sideways; its dropdown panel fits the phone.
-                '.top-nav{height:52px!important;}',
-                '.top-nav.fixed{min-width:0!important;}',
-                '.top-nav .inner{overflow-x:auto!important;-webkit-overflow-scrolling:touch;scrollbar-width:none;}',
-                '.top-nav .inner>*{flex:0 0 auto;}',
-                '.top-nav .logo-link img,.top-nav img[width="200px"]{width:104px!important;height:auto!important;}',
-                'app-dn-search-input{flex:1 1 auto!important;min-width:110px!important;}',
-                '#search-input{width:100%!important;}',
-                '.hor-nav-width{padding-left:0!important;}',
-                '.sec1,.sec2,.sec3,.sec4{margin-left:0!important;width:auto!important;max-width:94vw!important;height:auto!important;}',
-                '.dn-dialog,.dialog,.modal-dialog{max-width:94vw!important;}',
-                'table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch;}'
-              ].join('\n');
-              function isListPage() {
-                var parts = location.pathname.split('/').filter(function(x){return x;});
-                return parts.length === 1 && SLUGS.indexOf(parts[0]) !== -1;
-              }
-              function setViewport(content) {
+              function apply() {
                 var m = document.querySelector('meta[name="viewport"]');
                 if (!m) {
                   m = document.createElement('meta');
                   m.name = 'viewport';
                   (document.head || document.documentElement).appendChild(m);
                 }
-                if (m.getAttribute('content') !== content) {
-                  m.setAttribute('content', content);
-                }
-              }
-              function apply() {
-                var mode = '';
-                try { mode = localStorage.getItem('kubbPageMode') || ''; } catch (e) {}
-                var st = document.getElementById('kubb-list-reflow');
-                if (mode !== 'desktop' && isListPage()) {
-                  setViewport('width=device-width, initial-scale=1, user-scalable=yes');
-                  if (!st) {
-                    st = document.createElement('style');
-                    st.id = 'kubb-list-reflow';
-                    st.textContent = CSS;
-                    (document.head || document.documentElement).appendChild(st);
-                  }
-                } else {
-                  // Manual desktop (or a stray desktop page):
-                  // plain page scaled from 1280px, no reflow.
-                  if (st) st.remove();
-                  setViewport('width=1280, user-scalable=yes');
+                var want = 'width=1280, minimum-scale=0.1, ' +
+                  'maximum-scale=10, user-scalable=yes';
+                if (m.getAttribute('content') !== want) {
+                  m.setAttribute('content', want);
                 }
               }
               apply();
@@ -1531,66 +1292,14 @@ struct WebView: UIViewRepresentable {
               var n = 0;
               var iv = setInterval(function() {
                 apply();
-                if (++n > 40) clearInterval(iv);
+                if (++n > 60) clearInterval(iv);
               }, 500);
             })();
             """,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         )
-        config.userContentController.addUserScript(reflowScript)
-
-        // Route watcher for hybrid mode: report SPA navigations
-        // (pushState included) so native can swap UA/host between
-        // mobile pages and desktop category lists. Category taps
-        // on the mobile page are intercepted before the SPA
-        // navigates, so history goes straight to the desktop
-        // list and Back returns to the previous mobile page.
-        let routeScript = WKUserScript(
-            source: """
-            (function() {
-              var SLUGS = ['movie','drama','variety','anime','sport',
-                'documentary','chinese','games','news','yule','life',
-                'music','fashion','tech'];
-              function mode() {
-                try { return localStorage.getItem('kubbPageMode') || 'hybrid'; }
-                catch (e) { return 'hybrid'; }
-              }
-              function report() {
-                if (window.webkit && window.webkit.messageHandlers.route) {
-                  window.webkit.messageHandlers.route.postMessage(location.href);
-                }
-              }
-              var last = location.href;
-              setInterval(function() {
-                if (location.href !== last) { last = location.href; report(); }
-              }, 400);
-              window.addEventListener('popstate', report);
-              document.addEventListener('click', function(e) {
-                if (mode() !== 'hybrid') return;
-                if (navigator.userAgent.indexOf('iPhone') === -1) return;
-                var a = (e.target && e.target.closest)
-                  ? e.target.closest('a[href]') : null;
-                if (!a) return;
-                var u;
-                try { u = new URL(a.href, location.href); } catch (err) { return; }
-                var parts = u.pathname.split('/').filter(function(x){return x;});
-                if (parts.length === 2 && parts[0] === 'list' &&
-                    SLUGS.indexOf(parts[1]) !== -1) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (window.webkit && window.webkit.messageHandlers.route) {
-                    window.webkit.messageHandlers.route.postMessage(u.href);
-                  }
-                }
-              }, true);
-            })();
-            """,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        )
-        config.userContentController.addUserScript(routeScript)
-        config.userContentController.add(context.coordinator, name: "route")
+        config.userContentController.addUserScript(viewportScript)
 
         // Report video fullscreen enter/exit so the app can rotate to
         // landscape for fullscreen playback and back to portrait after.
@@ -1634,13 +1343,17 @@ struct WebView: UIViewRepresentable {
         forwardEdge.edges = .right
         webView.addGestureRecognizer(forwardEdge)
         webView.scrollView.alwaysBounceVertical = true
+        // Pinch zoom must stay live (desktop mode relies on it);
+        // the actual range comes from the viewport meta above.
+        webView.scrollView.pinchGestureRecognizer?.isEnabled = true
+        webView.scrollView.bouncesZoom = true
         // SwiftUI already insets the web view below the status bar;
         // stop UIKit from adding a second inset inside the scroll view.
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.backgroundColor = .black
         webView.scrollView.backgroundColor = .black
-        // Hybrid/mobile start on the mobile UA; only category
-        // lists swap to the desktop UA (see handleRoute).
+        // Mobile Safari UA by default so the site serves its phone
+        // layout; desktop mode (menu switch) uses a Mac Safari UA.
         webView.customUserAgent = model.userAgent
 
         let refresh = UIRefreshControl()
@@ -1670,7 +1383,6 @@ struct WebView: UIViewRepresentable {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "bgcolor")
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "fullscreen")
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "ready")
-        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "route")
         coordinator.progressObservation?.invalidate()
     }
 
@@ -1794,10 +1506,6 @@ struct WebView: UIViewRepresentable {
                     model?.updateNowPlaying(isPlaying: true,
                                             elapsed: parts[0],
                                             duration: parts[1])
-                }
-            case "route":
-                DispatchQueue.main.async { [weak model] in
-                    model?.handleRoute(body)
                 }
             case "fullscreen":
                 DispatchQueue.main.async { [weak model] in
