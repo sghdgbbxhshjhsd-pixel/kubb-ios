@@ -178,6 +178,30 @@ struct ContentView: View {
                               systemImage: model.desktopMode
                               ? "desktopcomputer" : "iphone")
                     }
+                    if model.desktopMode {
+                        // Tap fallback for desktop zoom (pinch is
+                        // primary); menu stays open so taps can
+                        // repeat down to minimum / up to maximum.
+                        Button {
+                            model.zoomStep(0.5)
+                        } label: {
+                            Label("缩小画面（当前 \(model.zoomPercent)%）",
+                                  systemImage: "minus.magnifyingglass")
+                        }
+                        Button {
+                            model.showMenu = false
+                            model.zoomFit()
+                        } label: {
+                            Label("整页显示（100%）",
+                                  systemImage: "arrow.up.left.and.arrow.down.right")
+                        }
+                        Button {
+                            model.zoomStep(2)
+                        } label: {
+                            Label("放大画面（当前 \(model.zoomPercent)%）",
+                                  systemImage: "plus.magnifyingglass")
+                        }
+                    }
                     Button {
                         model.cycleSleepTimer()
                     } label: {

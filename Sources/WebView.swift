@@ -137,12 +137,83 @@ final class WebViewModel: ObservableObject {
         desktopMode.toggle()
         UserDefaults.standard.set(desktopMode, forKey: "desktopMode")
         webView?.customUserAgent = userAgent
+        applyZoomLimits()
         // Reload the current page so the site re-serves it in the
         // other layout; login cookies and recent list are untouched.
         if webView?.url != nil {
             reload()
         } else {
             loadHome()
+        }
+    }
+
+    // MARK: - Desktop pinch zoom (native, page-proof)
+    //
+    // v1.0.33 relied on the viewport meta alone and the page would
+    // not zoom on device: WebKit derives the scroll view's zoom
+    // range from the page viewport and the desktop page keeps
+    // resetting it. So desktop zoom is driven natively instead:
+    // force the scroll view range wide open and let our own pinch
+    // recognizer (Coordinator.handlePinch) plus menu buttons set
+    // the zoom scale directly. Mobile mode restores the native
+    // pinch and a sane range so playback gestures are untouched.
+
+    @Published var zoomPercent: Int = 100
+
+    /// Zoom scale at which the 1280-wide desktop page exactly
+    /// fits the phone width; percentages are relative to this.
+    var desktopFitZoom: CGFloat {
+        let width = webView?.bounds.width ?? 390
+        return max(width, 1) / 1280
+    }
+
+    func applyZoomLimits(to target: WKWebView? = nil) {
+        guard let scroll = (target ?? webView)?.scrollView else { return }
+        if desktopMode {
+            scroll.minimumZoomScale = 0.05
+            scroll.maximumZoomScale = 10
+            scroll.bouncesZoom = true
+            // Our pinch recognizer drives zoom; the scroll view's
+            // own pinch would fight it (and obey the page range).
+            scroll.pinchGestureRecognizer?.isEnabled = false
+        } else {
+            scroll.minimumZoomScale = 1
+            scroll.maximumZoomScale = 5
+            scroll.bouncesZoom = true
+            scroll.pinchGestureRecognizer?.isEnabled = true
+        }
+        updateZoomLabel()
+    }
+
+    func updateZoomLabel() {
+        guard let scroll = webView?.scrollView else { return }
+        let fit = desktopFitZoom
+        zoomPercent = fit > 0
+            ? Int((scroll.zoomScale / fit * 100).rounded()) : 100
+    }
+
+    /// Menu fallback so zoom works by taps even if a pinch is
+    /// somehow swallowed: halve/double each tap, reaching the
+    /// 0.05 minimum and 10 maximum in a few taps.
+    func zoomStep(_ factor: CGFloat) {
+        guard desktopMode, let scroll = webView?.scrollView else { return }
+        applyZoomLimits()
+        let target = min(max(scroll.zoomScale * factor,
+                             scroll.minimumZoomScale),
+                         scroll.maximumZoomScale)
+        scroll.setZoomScale(target, animated: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.updateZoomLabel()
+        }
+    }
+
+    func zoomFit() {
+        guard desktopMode, let scroll = webView?.scrollView else { return }
+        applyZoomLimits()
+        scroll.setZoomScale(desktopFitZoom, animated: true)
+        scroll.setContentOffset(.zero, animated: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.updateZoomLabel()
         }
     }
 
@@ -1275,13 +1346,25 @@ struct WebView: UIViewRepresentable {
               if (navigator.userAgent.indexOf('Macintosh') === -1 ||
                   navigator.userAgent.indexOf('iPhone') !== -1) return;
               function apply() {
-                var m = document.querySelector('meta[name="viewport"]');
+                if (!document.head) return;
+                var all = document.querySelectorAll(
+                  'meta[name="viewport"]');
+                var m = all.length ? all[0] : null;
+                // Extra viewport metas (the page's own) can win
+                // over ours; keep exactly one, inside <head> --
+                // a meta appended to <html> at document-start
+                // before <head> exists may be ignored entirely.
+                for (var i = 1; i < all.length; i++) {
+                  all[i].parentNode.removeChild(all[i]);
+                }
                 if (!m) {
                   m = document.createElement('meta');
                   m.name = 'viewport';
-                  (document.head || document.documentElement).appendChild(m);
                 }
-                var want = 'width=1280, minimum-scale=0.1, ' +
+                if (m.parentNode !== document.head) {
+                  document.head.appendChild(m);
+                }
+                var want = 'width=1280, minimum-scale=0.05, ' +
                   'maximum-scale=10, user-scalable=yes';
                 if (m.getAttribute('content') !== want) {
                   m.setAttribute('content', want);
@@ -1343,10 +1426,16 @@ struct WebView: UIViewRepresentable {
         forwardEdge.edges = .right
         webView.addGestureRecognizer(forwardEdge)
         webView.scrollView.alwaysBounceVertical = true
-        // Pinch zoom must stay live (desktop mode relies on it);
-        // the actual range comes from the viewport meta above.
-        webView.scrollView.pinchGestureRecognizer?.isEnabled = true
-        webView.scrollView.bouncesZoom = true
+        // Desktop zoom is driven by our own pinch recognizer
+        // (viewport meta alone did not zoom on device, v1.0.33);
+        // applyZoomLimits forces the scroll view range open and
+        // disables the scroll view's own pinch in desktop mode.
+        let pinch = UIPinchGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handlePinch(_:)))
+        pinch.delegate = context.coordinator
+        webView.addGestureRecognizer(pinch)
+        model.applyZoomLimits(to: webView)
         // SwiftUI already insets the web view below the status bar;
         // stop UIKit from adding a second inset inside the scroll view.
         webView.scrollView.contentInsetAdjustmentBehavior = .never
@@ -1386,7 +1475,7 @@ struct WebView: UIViewRepresentable {
         coordinator.progressObservation?.invalidate()
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIGestureRecognizerDelegate {
         let model: WebViewModel
         var progressObservation: NSKeyValueObservation?
         weak var refreshControl: UIRefreshControl?
@@ -1434,8 +1523,15 @@ struct WebView: UIViewRepresentable {
             return nil
         }
 
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            // WebKit resets the scroll view zoom range from the
+            // page viewport on each load; force it back open.
+            model.applyZoomLimits(to: webView)
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             refreshControl?.endRefreshing()
+            model.applyZoomLimits(to: webView)
             // Fallback: fade the loading overlay shortly after load
             // finishes even if the content-ready signal was missed.
             model.noteLoadFinished()
@@ -1460,6 +1556,56 @@ struct WebView: UIViewRepresentable {
 
         // MARK: - Playback state (keep screen awake while watching)
         // MARK: - Header color (backdrop behind the status bar)
+
+        // MARK: - Desktop pinch zoom
+        //
+        // Drives scrollView.zoomScale directly so page JS
+        // (gesturestart/touch-action) and the page viewport
+        // cannot veto it. Desktop mode only; mobile keeps the
+        // scroll view's native pinch and playback gestures.
+
+        private var pinchStartZoom: CGFloat = 1
+        private var pinchContentPoint: CGPoint = .zero
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool {
+            gestureRecognizer is UIPinchGestureRecognizer
+        }
+
+        @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+            guard model.desktopMode,
+                  let webView = model.webView else { return }
+            let scroll = webView.scrollView
+            switch gesture.state {
+            case .began:
+                model.applyZoomLimits(to: webView)
+                pinchStartZoom = scroll.zoomScale
+                let loc = gesture.location(in: webView)
+                pinchContentPoint = CGPoint(
+                    x: (scroll.contentOffset.x + loc.x) / scroll.zoomScale,
+                    y: (scroll.contentOffset.y + loc.y) / scroll.zoomScale)
+                scroll.isScrollEnabled = false
+            case .changed:
+                let target = min(max(pinchStartZoom * gesture.scale,
+                                     scroll.minimumZoomScale),
+                                 scroll.maximumZoomScale)
+                scroll.setZoomScale(target, animated: false)
+                // Keep the pinched point under the fingers.
+                let loc = gesture.location(in: webView)
+                scroll.setContentOffset(
+                    CGPoint(x: pinchContentPoint.x * target - loc.x,
+                            y: pinchContentPoint.y * target - loc.y),
+                    animated: false)
+                model.updateZoomLabel()
+            case .ended, .cancelled, .failed:
+                scroll.isScrollEnabled = true
+                model.updateZoomLabel()
+            default:
+                break
+            }
+        }
 
         @objc func handleBackEdge(_ gesture: UIScreenEdgePanGestureRecognizer) {
             guard gesture.state == .ended else { return }
