@@ -118,6 +118,34 @@ final class WebViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Mobile / desktop page switch
+    //
+    // Default stays the mobile page (layout built for the phone).
+    // Desktop mode swaps in a Mac Safari UA for users who find the
+    // mobile list incomplete; the viewport script below scales the
+    // wide desktop layout down to the phone width.
+
+    static let mobileUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+    static let desktopUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+
+    @Published var desktopMode: Bool =
+        UserDefaults.standard.bool(forKey: "desktopMode")
+
+    var userAgent: String { desktopMode ? Self.desktopUA : Self.mobileUA }
+
+    func toggleDesktopMode() {
+        desktopMode.toggle()
+        UserDefaults.standard.set(desktopMode, forKey: "desktopMode")
+        webView?.customUserAgent = userAgent
+        // Reload the current page so the site re-serves it in the
+        // other layout; login cookies and recent list are untouched.
+        if webView?.url != nil {
+            reload()
+        } else {
+            loadHome()
+        }
+    }
+
     // MARK: - Sleep timer / lock-screen controls
 
     @Published var sleepMinutes: Int = 0
@@ -1232,6 +1260,42 @@ struct WebView: UIViewRepresentable {
         )
         config.userContentController.addUserScript(prerollScript)
 
+        // Desktop mode: the site serves its wide layout; pin the
+        // viewport to a desktop width so WKWebView scales it down to
+        // fit the phone (pinch zoom still works). Mobile mode leaves
+        // the site's own viewport untouched. Keyed off the UA so SPA
+        // navigations keep the scaling without native state.
+        let viewportScript = WKUserScript(
+            source: """
+            (function() {
+              if (navigator.userAgent.indexOf('Macintosh') === -1 ||
+                  navigator.userAgent.indexOf('iPhone') !== -1) return;
+              function apply() {
+                var m = document.querySelector('meta[name="viewport"]');
+                if (!m) {
+                  m = document.createElement('meta');
+                  m.name = 'viewport';
+                  (document.head || document.documentElement).appendChild(m);
+                }
+                var want = 'width=1280, user-scalable=yes';
+                if (m.getAttribute('content') !== want) {
+                  m.setAttribute('content', want);
+                }
+              }
+              apply();
+              document.addEventListener('DOMContentLoaded', apply);
+              var n = 0;
+              var iv = setInterval(function() {
+                apply();
+                if (++n > 10) clearInterval(iv);
+              }, 500);
+            })();
+            """,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(viewportScript)
+
         // Report video fullscreen enter/exit so the app can rotate to
         // landscape for fullscreen playback and back to portrait after.
         // All frames: the player may live in an iframe.
@@ -1279,8 +1343,9 @@ struct WebView: UIViewRepresentable {
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.backgroundColor = .black
         webView.scrollView.backgroundColor = .black
-        // Mobile Safari UA so the site serves its phone layout.
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        // Mobile Safari UA by default so the site serves its phone
+        // layout; desktop mode (menu switch) uses a Mac Safari UA.
+        webView.customUserAgent = model.userAgent
 
         let refresh = UIRefreshControl()
         refresh.addTarget(context.coordinator,

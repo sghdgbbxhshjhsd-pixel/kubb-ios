@@ -170,6 +170,15 @@ struct ContentView: View {
                               systemImage: "shield")
                     }
                     Button {
+                        model.toggleDesktopMode()
+                    } label: {
+                        Label(model.desktopMode
+                              ? "网页版本：电脑版（点按切换手机版）"
+                              : "网页版本：手机版（点按切换电脑版）",
+                              systemImage: model.desktopMode
+                              ? "desktopcomputer" : "iphone")
+                    }
+                    Button {
                         model.cycleSleepTimer()
                     } label: {
                         Label(model.sleepMinutes == 0
