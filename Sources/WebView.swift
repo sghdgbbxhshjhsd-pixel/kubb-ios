@@ -1314,6 +1314,22 @@ struct WebView: UIViewRepresentable {
                 '.top-nav .logo-link img,.top-nav img[width="200px"]{width:104px!important;height:auto!important;}',
                 'app-dn-search-input{flex:1 1 auto!important;min-width:110px!important;}',
                 '#search-input{width:100%!important;}',
+                // Left channel rail (.vertical-ctn: fixed, 200px,
+                // 100vh) floated over the whole home page on the
+                // phone. Lay it out as a top horizontal scroll strip
+                // in normal flow instead: every channel stays
+                // reachable by swiping sideways, content below is
+                // full width and nothing overlaps.
+                '.ver-nav-width{width:100%!important;}',
+                '.vertical-ctn{position:static!important;width:100%!important;height:auto!important;padding:56px 6px 4px!important;background:#090b21!important;flex-direction:row!important;overflow-x:auto!important;-webkit-overflow-scrolling:touch;scrollbar-width:none;}',
+                '.vertical-nav-fixed,.vertical-nav-scroll,.vertical-nav-scroll-inner,.vertical-nav-bottom{display:flex!important;flex-direction:row!important;flex:0 0 auto!important;overflow:visible!important;padding:0!important;direction:ltr!important;background:transparent!important;}',
+                '.vertical-nav-bottom:before{display:none!important;}',
+                '.vertical-ctn .nav-item{flex:0 0 auto;padding:8px 10px!important;font-size:15px!important;line-height:20px!important;}',
+                '.vertical-ctn .nav-icon{width:18px!important;height:18px!important;font-size:18px!important;margin-right:4px!important;}',
+                '.vertical-ctn .nav-badge{margin-left:4px!important;}',
+                '.hor-nav-width{padding-left:0!important;}',
+                '.sec1,.sec2,.sec3,.sec4{margin-left:0!important;width:auto!important;max-width:100%!important;height:auto!important;}',
+                '.dn-slider-preview-hitbox{left:0!important;}',
                 // Home sliders: phone-height banners, not 488-760px.
                 '.dn-slider-main-container,.sliders.subindex-slider .dn-slider-main-container{height:210px!important;min-height:0!important;}',
                 '.dn-slider,.sliders.subindex-slider .dn-slider{min-height:0!important;height:100%!important;}',
