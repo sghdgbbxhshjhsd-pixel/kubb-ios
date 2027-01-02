@@ -178,6 +178,12 @@ struct ContentView: View {
                               systemImage: model.desktopMode
                               ? "desktopcomputer" : "iphone")
                     }
+                    Button {
+                        model.captureCredential()
+                    } label: {
+                        Label(model.loginDiag,
+                              systemImage: "person.crop.circle.badge.checkmark")
+                    }
                     if model.desktopMode {
                         // Tap fallback for desktop zoom (pinch is
                         // primary); menu stays open so taps can

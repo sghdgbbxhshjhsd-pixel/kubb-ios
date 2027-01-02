@@ -141,7 +141,8 @@ final class WebViewModel: ObservableObject {
         // Sync login state across the m/www hosts first, then
         // reload so the site re-serves the page in the other
         // layout already logged in.
-        captureLocalStorage(seedIfNeeded: false) { [weak self] in
+        captureCredential { [weak self] in
+            self?.writeDesktopCredential { [weak self] in
             self?.syncLoginCookies { [weak self] in
                 guard let self else { return }
                 if self.webView?.url != nil {
@@ -149,6 +150,7 @@ final class WebViewModel: ObservableObject {
                 } else {
                     self.loadHome()
                 }
+            }
             }
         }
     }
@@ -270,6 +272,232 @@ final class WebViewModel: ObservableObject {
             }
             UserDefaults.standard.set(current, forKey: seenKey)
             group.notify(queue: .main) { completion() }
+        }
+    }
+
+
+    // MARK: - Credential bridge (v1.0.36 root-cause fix)
+    //
+    // The two sides do NOT share a credential format, so the
+    // v1.0.35 verbatim cookie/localStorage copy could never log
+    // the other side in (verified in the site JS bundles):
+    // - Mobile (m, Vue): user object in localStorage "user"
+    //   (and host-only cookie iyfUserInfo); token string is
+    //   user.token.token, uid is user.token.uid.
+    // - Desktop (www, Angular): reads cookie "dna_temp"
+    //   (query-string: token=...&__t=...) on the parent domain
+    //   and cookie "autologin" (autoKey); it never reads
+    //   localStorage "user" or iyfUserInfo.
+    // Bridge: capture the token from whichever side has it,
+    // write dna_temp/autologin parent-domain cookies for the
+    // desktop side, and seed localStorage "user" for the
+    // mobile side. Arrival on a side whose credential is
+    // missing/stale writes it and reloads once.
+
+    @Published var loginDiag: String = "登录诊断：待检测"
+    private var bridgeReloadStamp: String = ""
+
+    private var bridgeToken: String {
+        get { UserDefaults.standard.string(forKey: "kubbBridgeToken") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "kubbBridgeToken") }
+    }
+    private var bridgeUID: String {
+        get { UserDefaults.standard.string(forKey: "kubbBridgeUID") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "kubbBridgeUID") }
+    }
+    private var bridgeAutoKey: String {
+        get { UserDefaults.standard.string(forKey: "kubbBridgeAutoKey") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "kubbBridgeAutoKey") }
+    }
+
+    private func parseQueryCookie(_ value: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for pair in value.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            guard kv.count == 2 else { continue }
+            out[String(kv[0])] = String(kv[1])
+                .removingPercentEncoding ?? String(kv[1])
+        }
+        return out
+    }
+
+    /// Capture token from current page (mobile LS user) and
+    /// from cookies (desktop dna_temp/autologin, mobile
+    /// iyfUserInfo). Updates diagnostics; never logs values.
+    func captureCredential(completion: @escaping () -> Void = {}) {
+        let host = webView?.url?.host ?? "-"
+        let js = "(function(){try{var u=localStorage.getItem('user');var o={ls:localStorage.length,hasUser:!!u};if(u){var j=JSON.parse(u);if(j&&j.token){o.token=j.token.token||'';o.uid=String(j.token.uid||j.id||'');o.auto=j.autoLoginKey||j.autoKey||'';}}return JSON.stringify(o);}catch(e){return JSON.stringify({ls:-1,hasUser:false});}})()"
+        let finish: ([String: Any]) -> Void = { [weak self] info in
+            guard let self else { completion(); return }
+            let store = WKWebsiteDataStore.default().httpCookieStore
+            store.getAllCookies { [weak self] cookies in
+                guard let self else { completion(); return }
+                let hosts = self.loginSyncHosts
+                let relevant = cookies.filter {
+                    let d = $0.domain.lowercased()
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                    return hosts.contains(d)
+                        || hosts.contains { d == self.baseDomain($0) }
+                }
+                var source = ""
+                if let t = info["token"] as? String, !t.isEmpty {
+                    self.bridgeToken = t
+                    if let uid = info["uid"] as? String, !uid.isEmpty {
+                        self.bridgeUID = uid
+                    }
+                    if let auto = info["auto"] as? String, !auto.isEmpty {
+                        self.bridgeAutoKey = auto
+                    }
+                    source = "手机凭证已捕获"
+                }
+                var hasDna = false, hasAuto = false
+                for cookie in relevant {
+                    if cookie.name == "dna_temp" {
+                        let q = self.parseQueryCookie(cookie.value)
+                        if let t = q["token"], !t.isEmpty {
+                            hasDna = true
+                            if source.isEmpty {
+                                self.bridgeToken = t
+                                source = "电脑凭证已捕获"
+                            }
+                        }
+                    }
+                    if cookie.name == "autologin", !cookie.value.isEmpty {
+                        hasAuto = true
+                        if self.bridgeAutoKey.isEmpty {
+                            self.bridgeAutoKey = cookie.value
+                        }
+                    }
+                    if cookie.name == "iyfUserInfo", source.isEmpty,
+                       let data = (cookie.value.removingPercentEncoding
+                           ?? cookie.value).data(using: .utf8),
+                       let obj = try? JSONSerialization
+                           .jsonObject(with: data) as? [String: Any],
+                       let tok = obj["token"] as? [String: Any],
+                       let t = tok["token"] as? String, !t.isEmpty {
+                        self.bridgeToken = t
+                        if let uid = tok["uid"] { self.bridgeUID = "\(uid)" }
+                        source = "手机凭证已捕获"
+                    }
+                }
+                let lsCount = info["ls"] as? Int ?? -1
+                let hasUser = info["hasUser"] as? Bool ?? false
+                let state = source.isEmpty
+                    ? (self.bridgeToken.isEmpty ? "无凭证" : "凭证已保存")
+                    : source
+                DispatchQueue.main.async {
+                    self.loginDiag = "登录诊断：\(host) · cookie \(relevant.count) · 本地键 \(lsCount) · user键\(hasUser ? "有" : "无") · dna_temp\(hasDna ? "有" : "无") · autologin\(hasAuto ? "有" : "无") · \(state)"
+                }
+                completion()
+            }
+        }
+        if let webView, webView.url != nil {
+            webView.evaluateJavaScript(js) { result, _ in
+                var info: [String: Any] = [:]
+                if let text = result as? String,
+                   let data = text.data(using: .utf8),
+                   let dict = try? JSONSerialization
+                       .jsonObject(with: data) as? [String: Any] {
+                    info = dict
+                }
+                finish(info)
+            }
+        } else {
+            finish([:])
+        }
+    }
+
+    /// Write desktop-format credential cookies (parent domain)
+    /// from the captured token. No-op without a token.
+    func writeDesktopCredential(completion: @escaping () -> Void = {}) {
+        let token = bridgeToken
+        guard !token.isEmpty else { completion(); return }
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        var bases: [String] = []
+        for host in loginSyncHosts {
+            let base = baseDomain(host)
+            if !bases.contains(base) { bases.append(base) }
+        }
+        let enc = token.addingPercentEncoding(
+            withAllowedCharacters: .alphanumerics) ?? token
+        let group = DispatchGroup()
+        for base in bases {
+            var props: [HTTPCookiePropertyKey: Any] = [
+                .name: "dna_temp",
+                .value: "token=\(enc)",
+                .domain: "." + base,
+                .path: "/",
+                .expires: Date().addingTimeInterval(30 * 24 * 3600),
+            ]
+            if let cookie = HTTPCookie(properties: props) {
+                group.enter()
+                store.setCookie(cookie) { group.leave() }
+            }
+            if !bridgeAutoKey.isEmpty {
+                props = [
+                    .name: "autologin",
+                    .value: bridgeAutoKey,
+                    .domain: "." + base,
+                    .path: "/",
+                    .secure: "TRUE",
+                    .expires: Date().addingTimeInterval(365 * 24 * 3600),
+                ]
+                if let cookie = HTTPCookie(properties: props) {
+                    group.enter()
+                    store.setCookie(cookie) { group.leave() }
+                }
+            }
+        }
+        group.notify(queue: .main) { completion() }
+    }
+
+    /// On arrival: if this side's credential is missing while
+    /// a token is captured, write it and reload once.
+    func bridgeOnArrival() {
+        captureCredential { [weak self] in
+            guard let self, let host = self.webView?.url?.host,
+                  self.isLoginSyncHost(host),
+                  !self.bridgeToken.isEmpty else { return }
+            let stamp = "\(host)|\(self.bridgeToken.hashValue)"
+            if host.hasPrefix("m.") {
+                // Mobile side: seed LS user if absent.
+                let js = "(function(){try{var u=localStorage.getItem('user');if(u){var j=JSON.parse(u);if(j&&j.token&&j.token.token)return 'ok';}return 'missing';}catch(e){return 'missing';}})()"
+                self.webView?.evaluateJavaScript(js) { [weak self] result, _ in
+                    guard let self, (result as? String) == "missing",
+                          self.bridgeReloadStamp != stamp else { return }
+                    self.bridgeReloadStamp = stamp
+                    let user: [String: Any] = ["token": [
+                        "token": self.bridgeToken,
+                        "uid": Int(self.bridgeUID) ?? self.bridgeUID,
+                    ]]
+                    guard let data = try? JSONSerialization
+                        .data(withJSONObject: user) else { return }
+                    let b64 = data.base64EncodedString()
+                    let seed = "(function(){try{var v=decodeURIComponent(escape(atob('"
+                        + b64 + "')));localStorage.setItem('user',v);"
+                        + "document.cookie='iyfUserInfo='+encodeURIComponent(v)+'; path=/';}catch(e){}})()"
+                    self.webView?.evaluateJavaScript(seed) { [weak self] _, _ in
+                        self?.reload()
+                    }
+                }
+            } else {
+                // Desktop side: ensure dna_temp carries the token,
+                // reload once if it had to be written.
+                let store = WKWebsiteDataStore.default().httpCookieStore
+                store.getAllCookies { [weak self] cookies in
+                    guard let self else { return }
+                    let ok = cookies.contains {
+                        $0.name == "dna_temp"
+                            && self.parseQueryCookie($0.value)["token"]
+                                == self.bridgeToken
+                    }
+                    if ok || self.bridgeReloadStamp == stamp { return }
+                    self.bridgeReloadStamp = stamp
+                    self.writeDesktopCredential { [weak self] in
+                        self?.reload()
+                    }
+                }
+            }
         }
     }
 
@@ -1655,9 +1883,11 @@ struct WebView: UIViewRepresentable {
         model.webView = webView
         model.beginLoading()
         // Copy any sibling-host login cookies before first load.
-        model.syncLoginCookies { [weak model] in
-            guard let model else { return }
-            webView.load(URLRequest(url: model.initialURL()))
+        model.writeDesktopCredential { [weak model] in
+            model?.syncLoginCookies { [weak model] in
+                guard let model else { return }
+                webView.load(URLRequest(url: model.initialURL()))
+            }
         }
         return webView
     }
@@ -1732,7 +1962,7 @@ struct WebView: UIViewRepresentable {
             // Keep m/www login state in sync after every load
             // (covers login, logout and first arrival per host).
             model.syncLoginCookies()
-            model.captureLocalStorage(seedIfNeeded: true)
+            model.bridgeOnArrival()
             // Fallback: fade the loading overlay shortly after load
             // finishes even if the content-ready signal was missed.
             model.noteLoadFinished()
