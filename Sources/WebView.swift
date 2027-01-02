@@ -4,6 +4,12 @@ import UIKit
 import MediaPlayer
 import AVFoundation
 
+/// Identifiable wrapper so SwiftUI can present a share sheet for a file.
+struct ShareFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 /// Holds the web view and the home URL so the SwiftUI layer can drive it
 /// (go home / reload / change domain / clear cache).
 final class WebViewModel: ObservableObject {
@@ -18,7 +24,25 @@ final class WebViewModel: ObservableObject {
     /// Menu sheet, opened by the floating button or by tapping the
     /// star that replaces the site's center VIP tab.
     @Published var showMenu: Bool = false
+    /// Transient native toast (diagnostic export feedback etc.).
+    @Published var toastText: String?
+    /// File pending system share sheet (diagnostic export).
+    @Published var shareFile: ShareFile?
+    private var toastWork: DispatchWorkItem?
     private var splashTimeout: DispatchWorkItem?
+
+    func showToast(_ text: String, seconds: Double = 4) {
+        DispatchQueue.main.async {
+            self.toastText = text
+            self.toastWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.toastText = nil
+            }
+            self.toastWork = work
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + seconds, execute: work)
+        }
+    }
 
     func beginLoading() {
         showSplash = true
@@ -417,12 +441,17 @@ final class WebViewModel: ObservableObject {
     // cookies, tokens, storage values or page text.
 
     func exportStructure() {
-        guard let webView else { return }
+        guard let webView else {
+            showToast("导出失败：页面还没准备好")
+            return
+        }
+        showToast("正在抓取页面结构…", seconds: 15)
         let mode = desktopMode ? "desktop" : "mobile"
         let js = #"""
 (function () {
   var out = [];
-  var MAX = 5000, count = 0;
+  try {
+  var MAX = 3000, count = 0;
   function r(n) { return Math.round(n); }
   out.push('KUBB PAGE STRUCTURE DIAGNOSTIC');
   out.push('host: ' + location.host);
@@ -444,7 +473,7 @@ final class WebViewModel: ObservableObject {
   out.push('== FIXED/ABSOLUTE/STICKY ELEMENTS ==');
   var all = document.querySelectorAll('body *');
   var fixedCount = 0;
-  for (var j = 0; j < all.length && fixedCount < 120; j++) {
+  for (var j = 0; j < all.length && j < 4000 && fixedCount < 120; j++) {
     var el = all[j], cs = getComputedStyle(el);
     if (cs.position === 'fixed' || cs.position === 'sticky' ||
         (cs.position === 'absolute' && el.offsetWidth > innerWidth * 0.5)) {
@@ -519,40 +548,62 @@ final class WebViewModel: ObservableObject {
   });
   out.push('nodes-shown: ' + count);
   return out.join('\n');
+  } catch (e) {
+    return 'EXPORT-JS-ERROR: ' + (e && e.message ? e.message : e) + '\n' + out.join('\n');
+  }
 })()
 """#
-        webView.evaluateJavaScript(js) { result, _ in
-            guard let text = result as? String, !text.isEmpty else { return }
+        webView.evaluateJavaScript(js) { [weak self] result, error in
+            guard let self else { return }
+            if let error {
+                self.showToast("抓取失败：\(error.localizedDescription)")
+                return
+            }
+            guard let text = result as? String, !text.isEmpty else {
+                self.showToast("抓取失败：页面没返回结构，刷新后再试")
+                return
+            }
             let path = webView.url?.path ?? "/"
             let slug = path.split(separator: "/").joined(separator: "-")
             let stamp = DateFormatter()
             stamp.dateFormat = "HHmmss"
             let name = "kubb-structure-\(mode)-\(slug.isEmpty ? "home" : slug)-\(stamp.string(from: Date())).txt"
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent(name)
-            let header = "mode: \(mode)\n"
-            try? (header + text).write(to: url, atomically: true,
-                                       encoding: .utf8)
-            DispatchQueue.main.async {
-                Self.share(url)
+            let content = "mode: \(mode)\n" + text
+            // Always keep two fallbacks before sharing: clipboard
+            // copy (user can paste it back) and a Documents copy.
+            UIPasteboard.general.string = content
+            let docs = FileManager.default.urls(
+                for: .documentDirectory, in: .userDomainMask).first
+            var fileURL: URL?
+            for dir in [docs, FileManager.default.temporaryDirectory] {
+                guard let dir else { continue }
+                let url = dir.appendingPathComponent(name)
+                do {
+                    try content.write(to: url, atomically: true,
+                                      encoding: .utf8)
+                    fileURL = url
+                    break
+                } catch {
+                    continue
+                }
+            }
+            guard let fileURL,
+                  FileManager.default.fileExists(atPath: fileURL.path)
+            else {
+                self.showToast("文件写入失败，已复制到剪贴板，粘贴发回即可",
+                               seconds: 6)
+                return
+            }
+            let kb = max(1, content.utf8.count / 1024)
+            self.showToast("已生成（\(kb)KB），正在打开分享；同时已复制到剪贴板",
+                           seconds: 6)
+            // Present via SwiftUI sheet(item:) — the old UIKit
+            // top-view-controller presentation silently failed while
+            // the menu sheet was dismissing.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                self.shareFile = ShareFile(url: fileURL)
             }
         }
-    }
-
-    private static func share(_ url: URL) {
-        guard let scene = UIApplication.shared.connectedScenes
-                .first(where: { $0.activationState == .foregroundActive })
-                as? UIWindowScene,
-              let root = scene.windows.first(where: { $0.isKeyWindow })?
-                .rootViewController else { return }
-        var top = root
-        while let presented = top.presentedViewController {
-            top = presented
-        }
-        let sheet = UIActivityViewController(
-            activityItems: [url], applicationActivities: nil)
-        sheet.popoverPresentationController?.sourceView = top.view
-        top.present(sheet, animated: true)
     }
 
     /// Write desktop-format credential cookies (parent domain)

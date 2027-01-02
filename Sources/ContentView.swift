@@ -1,5 +1,18 @@
 import SwiftUI
 
+/// System share sheet for the diagnostic structure file.
+struct ShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url],
+                                 applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ vc: UIActivityViewController,
+                                context: Context) {}
+}
+
 struct ContentView: View {
     @StateObject private var model = WebViewModel()
     @State private var showDomainAlert = false
@@ -42,6 +55,23 @@ struct ContentView: View {
                         .transition(.opacity)
                 }
 
+                if let toast = model.toastText {
+                    VStack {
+                        Spacer()
+                        Text(toast)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Capsule().fill(Color.black.opacity(0.82)))
+                            .padding(.horizontal, 24)
+                            .padding(.bottom, 90)
+                    }
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                }
+
             }
             .animation(.easeOut(duration: 0.25), value: model.showSplash)
         }
@@ -51,6 +81,9 @@ struct ContentView: View {
         .sheet(isPresented: $model.showMenu) {
             menuSheet
                 .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $model.shareFile) { file in
+            ShareSheet(url: file.url)
         }
         .alert("片头跳过设置", isPresented: $showIntro) {
             TextField("跳过秒数，如 90", text: $introInput)
@@ -221,13 +254,13 @@ struct ContentView: View {
                     Button {
                         model.showMenu = false
                         DispatchQueue.main.asyncAfter(
-                            deadline: .now() + 0.4) {
+                            deadline: .now() + 0.6) {
                             model.exportStructure()
                         }
                     } label: {
                         Label("导出页面结构", systemImage: "doc.text.magnifyingglass")
                     }
-                    Text("切电脑版后，分别在首页、动漫列表页、播放页各导出一次，把生成的文件发回来。只含页面结构，不含账号信息。")
+                    Text("切电脑版后，分别在首页、动漫列表页、播放页各导出一次，把生成的文件发回来。导出时同时复制到剪贴板，分享不成功就粘贴发回。只含页面结构，不含账号信息。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
