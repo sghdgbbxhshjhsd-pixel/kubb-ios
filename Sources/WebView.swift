@@ -138,12 +138,205 @@ final class WebViewModel: ObservableObject {
         UserDefaults.standard.set(desktopMode, forKey: "desktopMode")
         webView?.customUserAgent = userAgent
         applyZoomLimits()
-        // Reload the current page so the site re-serves it in the
-        // other layout; login cookies and recent list are untouched.
-        if webView?.url != nil {
-            reload()
-        } else {
-            loadHome()
+        // Sync login state across the m/www hosts first, then
+        // reload so the site re-serves the page in the other
+        // layout already logged in.
+        captureLocalStorage(seedIfNeeded: false) { [weak self] in
+            self?.syncLoginCookies { [weak self] in
+                guard let self else { return }
+                if self.webView?.url != nil {
+                    self.reload()
+                } else {
+                    self.loadHome()
+                }
+            }
+        }
+    }
+
+    // MARK: - Login sync between mobile (m) and desktop (www)
+    //
+    // Both modes share one WKWebsiteDataStore, but the mobile
+    // page lives on the m host and the desktop page on www.
+    // Host-only cookies and localStorage are isolated per host,
+    // so logging in on one side used to leave the other logged
+    // out. Fix: copy cookies between sibling hosts via
+    // WKHTTPCookieStore (reads HttpOnly too), and mirror
+    // localStorage through a canonical snapshot captured on
+    // each page load and seeded into the other host (with one
+    // reload) when it is newer. Logout propagates the same way:
+    // cookie names / storage keys that vanish on one side are
+    // removed on the other.
+
+    private func baseDomain(_ host: String) -> String {
+        var h = host.lowercased()
+        if h.hasPrefix(".") { h.removeFirst() }
+        for prefix in ["www.", "m."] where h.hasPrefix(prefix) {
+            h.removeFirst(prefix.count)
+            break
+        }
+        return h
+    }
+
+    /// Sibling hosts that must share login state: for every
+    /// configured domain, its bare, www and m variants.
+    private var loginSyncHosts: [String] {
+        var hosts: [String] = []
+        for url in domainList {
+            guard let host = url.host else { continue }
+            let base = baseDomain(host)
+            for variant in [base, "www." + base, "m." + base]
+            where !hosts.contains(variant) {
+                hosts.append(variant)
+            }
+        }
+        return hosts
+    }
+
+    private func isLoginSyncHost(_ host: String) -> Bool {
+        loginSyncHosts.contains(host.lowercased())
+    }
+
+    func syncLoginCookies(completion: @escaping () -> Void = {}) {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        let hosts = loginSyncHosts
+        store.getAllCookies { [weak self] cookies in
+            guard let self else { completion(); return }
+            func norm(_ domain: String) -> String {
+                var d = domain.lowercased()
+                if d.hasPrefix(".") { d.removeFirst() }
+                return d
+            }
+            let relevant = cookies.filter { cookie in
+                let d = norm(cookie.domain)
+                return hosts.contains(d)
+                    || hosts.contains { d == self.baseDomain($0) }
+            }
+            // Deletion tracking: names seen on a host last time
+            // but gone now (logout) get deleted on siblings.
+            let seenKey = "kubbCookieSeen"
+            let seen = UserDefaults.standard
+                .dictionary(forKey: seenKey) as? [String: [String]] ?? [:]
+            var current: [String: [String]] = [:]
+            for host in hosts {
+                current[host] = relevant
+                    .filter { norm($0.domain) == host }
+                    .map { $0.name }
+            }
+            let group = DispatchGroup()
+            if !seen.isEmpty {
+                for host in hosts {
+                    let removed = Set(seen[host] ?? [])
+                        .subtracting(current[host] ?? [])
+                    for name in removed {
+                        for cookie in relevant
+                        where cookie.name == name
+                            && norm(cookie.domain) != host
+                            && hosts.contains(norm(cookie.domain)) {
+                            group.enter()
+                            store.delete(cookie) { group.leave() }
+                        }
+                    }
+                }
+            }
+            // Copy each host-only cookie to the sibling hosts.
+            for cookie in relevant {
+                let domain = norm(cookie.domain)
+                // Parent-domain cookies already reach both sides.
+                guard hosts.contains(domain) else { continue }
+                for target in hosts where target != domain
+                    && self.baseDomain(target) == self.baseDomain(domain) {
+                    let exists = relevant.contains {
+                        norm($0.domain) == target
+                            && $0.name == cookie.name
+                            && $0.path == cookie.path
+                            && $0.value == cookie.value
+                    }
+                    if exists { continue }
+                    var props: [HTTPCookiePropertyKey: Any] = [
+                        .name: cookie.name,
+                        .value: cookie.value,
+                        .domain: target,
+                        .path: cookie.path.isEmpty ? "/" : cookie.path,
+                    ]
+                    if let expires = cookie.expiresDate {
+                        props[.expires] = expires
+                    }
+                    if cookie.isSecure { props[.secure] = "TRUE" }
+                    if let copy = HTTPCookie(properties: props) {
+                        group.enter()
+                        store.setCookie(copy) { group.leave() }
+                    }
+                }
+            }
+            UserDefaults.standard.set(current, forKey: seenKey)
+            group.notify(queue: .main) { completion() }
+        }
+    }
+
+    private var seededStamp: String = ""
+
+    /// Capture this host's localStorage as the canonical login
+    /// snapshot, or seed a newer snapshot from the sibling host
+    /// into this host (then reload once so the page picks it up).
+    func captureLocalStorage(seedIfNeeded: Bool,
+                             completion: @escaping () -> Void = {}) {
+        guard let webView, let host = webView.url?.host,
+              isLoginSyncHost(host) else { completion(); return }
+        let dumpJS = "(function(){try{var o={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k&&k.indexOf('kubb')!==0)o[k]=localStorage.getItem(k);}return JSON.stringify(o);}catch(e){return '{}';}})()"
+        webView.evaluateJavaScript(dumpJS) { [weak self] result, _ in
+            guard let self else { completion(); return }
+            let defaults = UserDefaults.standard
+            var current: [String: String] = [:]
+            if let text = result as? String,
+               let data = text.data(using: .utf8),
+               let dict = try? JSONSerialization.jsonObject(with: data)
+                   as? [String: String] {
+                current = dict
+            }
+            let canonical = defaults.dictionary(forKey: "kubbLSCanonical")
+                as? [String: String] ?? [:]
+            let canonicalHost = defaults.string(forKey: "kubbLSHost") ?? ""
+            let canonicalTS = defaults.double(forKey: "kubbLSTS")
+            var lastCapture = defaults.dictionary(forKey: "kubbLSLastCapture")
+                as? [String: Double] ?? [:]
+            let stamp = "\(canonicalTS)|\(host)"
+            if seedIfNeeded, canonicalHost != host, !canonicalHost.isEmpty,
+               canonicalTS > (lastCapture[host] ?? 0),
+               canonical != current, self.seededStamp != stamp,
+               let data = try? JSONSerialization.data(withJSONObject: canonical) {
+                // Sibling snapshot is newer: seed it here, dropping
+                // keys the sibling no longer has (logout), reload.
+                self.seededStamp = stamp
+                let prevKeys = defaults.stringArray(forKey: "kubbLSPrevKeys") ?? []
+                let remove = prevKeys.filter { canonical[$0] == nil }
+                let removeJSON = (try? JSONSerialization.data(
+                    withJSONObject: remove)).map {
+                    String(decoding: $0, as: UTF8.self)
+                } ?? "[]"
+                let b64 = data.base64EncodedString()
+                let seedJS = "(function(){try{var o=JSON.parse(decodeURIComponent(escape(atob('"
+                    + b64 + "'))));var rm=" + removeJSON
+                    + ";for(var i=0;i<rm.length;i++)localStorage.removeItem(rm[i]);"
+                    + "for(var k in o)localStorage.setItem(k,o[k]);}catch(e){}})()"
+                lastCapture[host] = Date().timeIntervalSince1970
+                defaults.set(lastCapture, forKey: "kubbLSLastCapture")
+                webView.evaluateJavaScript(seedJS) { [weak self] _, _ in
+                    self?.reload()
+                    completion()
+                }
+                return
+            }
+            if canonical != current || canonicalHost != host {
+                defaults.set(Array(canonical.keys),
+                             forKey: "kubbLSPrevKeys")
+                defaults.set(current, forKey: "kubbLSCanonical")
+                defaults.set(host, forKey: "kubbLSHost")
+                defaults.set(Date().timeIntervalSince1970,
+                             forKey: "kubbLSTS")
+            }
+            lastCapture[host] = Date().timeIntervalSince1970
+            defaults.set(lastCapture, forKey: "kubbLSLastCapture")
+            completion()
         }
     }
 
@@ -1461,7 +1654,11 @@ struct WebView: UIViewRepresentable {
 
         model.webView = webView
         model.beginLoading()
-        webView.load(URLRequest(url: model.initialURL()))
+        // Copy any sibling-host login cookies before first load.
+        model.syncLoginCookies { [weak model] in
+            guard let model else { return }
+            webView.load(URLRequest(url: model.initialURL()))
+        }
         return webView
     }
 
@@ -1532,6 +1729,10 @@ struct WebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             refreshControl?.endRefreshing()
             model.applyZoomLimits(to: webView)
+            // Keep m/www login state in sync after every load
+            // (covers login, logout and first arrival per host).
+            model.syncLoginCookies()
+            model.captureLocalStorage(seedIfNeeded: true)
             // Fallback: fade the loading overlay shortly after load
             // finishes even if the content-ready signal was missed.
             model.noteLoadFinished()
