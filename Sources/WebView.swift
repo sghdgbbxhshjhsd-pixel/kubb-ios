@@ -466,9 +466,11 @@ final class WebViewModel: ObservableObject {
                     guard let self, (result as? String) == "missing",
                           self.bridgeReloadStamp != stamp else { return }
                     self.bridgeReloadStamp = stamp
+                    let uidValue: Any = Int(self.bridgeUID)
+                        ?? self.bridgeUID
                     let user: [String: Any] = ["token": [
                         "token": self.bridgeToken,
-                        "uid": Int(self.bridgeUID) ?? self.bridgeUID,
+                        "uid": uidValue,
                     ]]
                     guard let data = try? JSONSerialization
                         .data(withJSONObject: user) else { return }
