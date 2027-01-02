@@ -285,6 +285,36 @@ html body .new-svideo-container.new-svideo-container{width:78vw!important;max-wi
 html body .new-svideo-block.new-svideo-block,html body .new-svideo-block .box.box{width:100%!important;max-width:100%!important;min-width:0!important;}
 html body .new-svideo-block .image-content.image-content{width:100%!important;max-width:100%!important;height:auto!important;aspect-ratio:16/9;}
 html body .nav-btn.next{right:0!important;left:auto!important;}
+/* v1.0.42: v1.0.41 device diagnostic + screenshot: scrollW
+   fixed to 402, but every home section container still sits
+   at x=200 with width 137px (402-200-65): the site sizes
+   .container as calc(100% - 265px) with a 200px left margin
+   for the old fixed rail, and percentage widths resolve
+   against the inline Angular host elements, so width:100%
+   never became full width. The 3-col grid then lived in a
+   117px box: 34px cards, vertical titles, content pushed
+   right. Fix with viewport units (immune to parent %) and
+   explicit left/margin reset on hosts and containers. */
+html body app-index,html body app-recommended-news,html body app-classified-top-videos,html body app-nav-panel{display:block!important;width:100vw!important;max-width:100vw!important;margin-left:0!important;margin-right:0!important;}
+html body .container.container.container{width:100vw!important;max-width:100vw!important;margin-left:0!important;margin-right:0!important;left:0!important;transform:none!important;}
+html body .outer.outer{width:100vw!important;max-width:100vw!important;margin-left:0!important;}
+html body .header.header,html body .content.content,html body .v-place.v-place{width:100%!important;max-width:100%!important;margin-left:0!important;}
+html body .v-place.v-place{grid-template-columns:repeat(3,minmax(0,1fr))!important;column-gap:8px!important;}
+html body .v-c.v-c{width:100%!important;max-width:100%!important;min-width:0!important;}
+html body .video-teaser .title-box .title{white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;}
+html body .video-teaser .title-box a{white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;display:block!important;}
+/* Horizontal poster sliders: cards were shrink-to-fit at
+   poster intrinsic width (1448px) inside a max-content
+   track. Pin them to ~1/3 viewport so three show. */
+html body .rec-track .v-c.v-c{width:31vw!important;max-width:31vw!important;flex:0 0 auto!important;}
+html body .rec-track .title-box{width:100%!important;max-width:100%!important;}
+/* Banner slider boxes were flex-shrunk to 23px strips. */
+html body .banner-box.banner-box{flex:0 0 70vw!important;width:70vw!important;max-width:70vw!important;}
+html body .new-banner-block.new-banner-block{width:calc(100vw - 16px)!important;max-width:calc(100vw - 16px)!important;right:8px!important;}
+/* Top nav: three fixed 127px boxes squeezed icons to 10px.
+   Let boxes size to content, search takes the slack. */
+html body .top-nav .box.box{width:auto!important;flex:0 0 auto!important;}
+html body .top-nav .box.moveable{flex:1 1 auto!important;min-width:0!important;}
 """
 
     static var reflowCSSLiteral: String {
