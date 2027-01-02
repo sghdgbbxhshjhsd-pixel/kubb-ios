@@ -217,6 +217,20 @@ struct ContentView: View {
                               systemImage: "moon.zzz")
                     }
                 }
+                Section("诊断") {
+                    Button {
+                        model.showMenu = false
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 0.4) {
+                            model.exportStructure()
+                        }
+                    } label: {
+                        Label("导出页面结构", systemImage: "doc.text.magnifyingglass")
+                    }
+                    Text("切电脑版后，分别在首页、动漫列表页、播放页各导出一次，把生成的文件发回来。只含页面结构，不含账号信息。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
                 Section("统计") {
                     Button {
                         model.showMenu = false

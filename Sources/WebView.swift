@@ -407,6 +407,154 @@ final class WebViewModel: ObservableObject {
         }
     }
 
+
+    // MARK: - Page structure diagnostic export
+    //
+    // Captures the rendered DOM structure (tag/id/class tree,
+    // rects, key computed styles, fixed/absolute overlays) so a
+    // desktop-to-mobile reflow can be written against the real
+    // layout instead of guessed selectors. Structure only: no
+    // cookies, tokens, storage values or page text.
+
+    func exportStructure() {
+        guard let webView else { return }
+        let mode = desktopMode ? "desktop" : "mobile"
+        let js = #"""
+(function () {
+  var out = [];
+  var MAX = 5000, count = 0;
+  function r(n) { return Math.round(n); }
+  out.push('KUBB PAGE STRUCTURE DIAGNOSTIC');
+  out.push('host: ' + location.host);
+  out.push('path: ' + location.pathname);
+  out.push('title: ' + document.title.slice(0, 60));
+  out.push('inner: ' + innerWidth + 'x' + innerHeight +
+           ' dpr:' + devicePixelRatio +
+           ' scrollW:' + document.documentElement.scrollWidth +
+           ' scrollH:' + document.documentElement.scrollHeight);
+  var meta = document.querySelector('meta[name=viewport]');
+  out.push('viewport-meta: ' + (meta ? meta.getAttribute('content') : '(none)'));
+  out.push('ua-mobile: ' + /iPhone|Mobile/.test(navigator.userAgent));
+  var sheets = [];
+  for (var i = 0; i < document.styleSheets.length; i++) {
+    try { sheets.push(document.styleSheets[i].href || '(inline)'); } catch (e) {}
+  }
+  out.push('stylesheets: ' + sheets.join(' | '));
+  out.push('');
+  out.push('== FIXED/ABSOLUTE/STICKY ELEMENTS ==');
+  var all = document.querySelectorAll('body *');
+  var fixedCount = 0;
+  for (var j = 0; j < all.length && fixedCount < 120; j++) {
+    var el = all[j], cs = getComputedStyle(el);
+    if (cs.position === 'fixed' || cs.position === 'sticky' ||
+        (cs.position === 'absolute' && el.offsetWidth > innerWidth * 0.5)) {
+      var b = el.getBoundingClientRect();
+      if (b.width === 0 && b.height === 0) continue;
+      fixedCount++;
+      out.push(cs.position + ' z:' + cs.zIndex + ' ' +
+        el.tagName.toLowerCase() +
+        (el.id ? '#' + el.id : '') +
+        (el.className && typeof el.className === 'string'
+          ? '.' + el.className.trim().split(/\s+/).join('.') : '') +
+        ' rect:' + r(b.x) + ',' + r(b.y) + ' ' + r(b.width) + 'x' + r(b.height) +
+        ' display:' + cs.display);
+    }
+  }
+  out.push('');
+  out.push('== DOM TREE (tag#id.class rect display/position) ==');
+  var classCount = {};
+  function sig(el) {
+    return el.tagName + '|' + (typeof el.className === 'string' ? el.className : '');
+  }
+  function walk(el, depth) {
+    if (count >= MAX || depth > 16) return;
+    var tag = el.tagName.toLowerCase();
+    if (tag === 'script' || tag === 'style' || tag === 'noscript' ||
+        tag === 'link' || tag === 'meta') return;
+    count++;
+    var cls = (typeof el.className === 'string' && el.className.trim())
+      ? '.' + el.className.trim().split(/\s+/).join('.') : '';
+    cls.split('.').forEach(function (c) {
+      if (c) classCount[c] = (classCount[c] || 0) + 1;
+    });
+    var b = el.getBoundingClientRect();
+    var cs = getComputedStyle(el);
+    var extra = '';
+    if (cs.display !== 'block') extra += ' d:' + cs.display;
+    if (cs.position !== 'static') extra += ' p:' + cs.position + ' z:' + cs.zIndex;
+    if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible')
+      extra += ' ov:' + cs.overflowX + '/' + cs.overflowY;
+    if (cs.display.indexOf('flex') >= 0)
+      extra += ' flex:' + cs.flexDirection + '/' + cs.flexWrap;
+    if (cs.display.indexOf('grid') >= 0)
+      extra += ' grid:' + cs.gridTemplateColumns;
+    if (parseFloat(cs.fontSize) >= 20) extra += ' fs:' + cs.fontSize;
+    var indent = '';
+    for (var k = 0; k < depth; k++) indent += '  ';
+    out.push(indent + tag + (el.id ? '#' + el.id : '') + cls +
+      ' [' + r(b.x) + ',' + r(b.y) + ' ' + r(b.width) + 'x' + r(b.height) + ']' + extra);
+    if (tag === 'svg' || tag === 'canvas' || tag === 'video' || tag === 'img') return;
+    var kids = el.children, seen = {}, shown = {};
+    for (var m = 0; m < kids.length; m++) {
+      var s = sig(kids[m]);
+      seen[s] = (seen[s] || 0) + 1;
+      if (seen[s] <= 3) { walk(kids[m], depth + 1); shown[s] = seen[s]; }
+    }
+    for (var s2 in seen) {
+      if (seen[s2] > 3) {
+        var parts = s2.split('|');
+        out.push(indent + '  ... +' + (seen[s2] - 3) + ' more ' +
+          parts[0].toLowerCase() +
+          (parts[1] ? '.' + parts[1].trim().split(/\s+/).join('.') : ''));
+      }
+    }
+  }
+  walk(document.body, 0);
+  out.push('');
+  out.push('== CLASS COUNTS ==');
+  Object.keys(classCount).sort(function (a, b2) {
+    return classCount[b2] - classCount[a];
+  }).slice(0, 300).forEach(function (c) {
+    out.push(c + ' x' + classCount[c]);
+  });
+  out.push('nodes-shown: ' + count);
+  return out.join('\n');
+})()
+"""#
+        webView.evaluateJavaScript(js) { result, _ in
+            guard let text = result as? String, !text.isEmpty else { return }
+            let path = webView.url?.path ?? "/"
+            let slug = path.split(separator: "/").joined(separator: "-")
+            let stamp = DateFormatter()
+            stamp.dateFormat = "HHmmss"
+            let name = "kubb-structure-\(mode)-\(slug.isEmpty ? "home" : slug)-\(stamp.string(from: Date())).txt"
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent(name)
+            let header = "mode: \(mode)\n"
+            try? (header + text).write(to: url, atomically: true,
+                                       encoding: .utf8)
+            DispatchQueue.main.async {
+                Self.share(url)
+            }
+        }
+    }
+
+    private static func share(_ url: URL) {
+        guard let scene = UIApplication.shared.connectedScenes
+                .first(where: { $0.activationState == .foregroundActive })
+                as? UIWindowScene,
+              let root = scene.windows.first(where: { $0.isKeyWindow })?
+                .rootViewController else { return }
+        var top = root
+        while let presented = top.presentedViewController {
+            top = presented
+        }
+        let sheet = UIActivityViewController(
+            activityItems: [url], applicationActivities: nil)
+        sheet.popoverPresentationController?.sourceView = top.view
+        top.present(sheet, animated: true)
+    }
+
     /// Write desktop-format credential cookies (parent domain)
     /// from the captured token. No-op without a token.
     func writeDesktopCredential(completion: @escaping () -> Void = {}) {
