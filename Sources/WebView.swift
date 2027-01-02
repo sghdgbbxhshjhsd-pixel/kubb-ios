@@ -254,6 +254,37 @@ app-sidebar-related-videos,.video-detail{width:100%!important;}
 .dn-dialog,.dialog,.modal-dialog{max-width:94vw!important;}
 .you-chat{max-width:100vw!important;}
 table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch;}
+/* v1.0.41: device diagnostic (home, desktop-reflow) proved the
+   sheet IS applied (viewport device-width, top-nav 52px,
+   slider 210px, channel strip horizontal) but the site's
+   fixed-width containers survive: .container 1270px,
+   app-nav-panel 1340px, .sec2/.header/.content/.rec-slider
+   1250px, cards 411px in a 3-col grid of a 1270px box,
+   scrollW 1270 on a 402px screen. Site rules win via
+   !important and/or Angular encapsulation specificity, and
+   min-width beats our max-width. Counter with min-width:0
+   everywhere plus repeated-class boosted selectors. */
+html,body{width:100%!important;max-width:100%!important;}
+html body *{min-width:0!important;}
+html body div,html body section,html body aside,html body main,html body header,html body footer,html body nav,html body ul,html body ol,html body table,html body iframe{max-width:100%!important;}
+html body .container.container.container{width:100%!important;max-width:100%!important;min-width:0!important;margin-left:0!important;margin-right:0!important;}
+html body app-nav-panel.hor-nav-width.hor-nav-width{width:100%!important;max-width:100%!important;min-width:0!important;}
+html body .sec1.sec1,html body .sec2.sec2,html body .sec3.sec3,html body .sec4.sec4{width:100%!important;max-width:100%!important;min-width:0!important;margin-left:0!important;}
+html body .header.header,html body .content.content{width:100%!important;max-width:100%!important;min-width:0!important;}
+html body .v-place.v-place{width:100%!important;max-width:100%!important;min-width:0!important;margin-left:0!important;}
+html body .v-c.v-c{width:auto!important;max-width:100%!important;min-width:0!important;}
+html body .video-teaser .v-content.v-content{width:100%!important;max-width:100%!important;height:auto!important;min-height:0!important;aspect-ratio:216/309;}
+html body .top-nav .inner.inner{width:100%!important;max-width:100%!important;min-width:0!important;}
+html body .sidenav-outer-container.sidenav-outer-container{width:100%!important;max-width:100%!important;min-width:0!important;left:0!important;}
+html body .new-banner-header.new-banner-header{left:10px!important;max-width:60vw!important;}
+html body .new-banner-block.new-banner-block{left:auto!important;right:8px!important;width:72vw!important;max-width:72vw!important;min-width:0!important;}
+html body .banner-slider-container.banner-slider-container{width:100%!important;max-width:100%!important;min-width:0!important;}
+html body .rec-slider.rec-slider{width:100%!important;max-width:100%!important;min-width:0!important;overflow-x:auto!important;-webkit-overflow-scrolling:touch;scrollbar-width:none;}
+html body .rec-track.rec-track{width:max-content!important;max-width:none!important;min-width:0!important;}
+html body .new-svideo-container.new-svideo-container{width:78vw!important;max-width:78vw!important;min-width:0!important;flex:0 0 auto!important;}
+html body .new-svideo-block.new-svideo-block,html body .new-svideo-block .box.box{width:100%!important;max-width:100%!important;min-width:0!important;}
+html body .new-svideo-block .image-content.image-content{width:100%!important;max-width:100%!important;height:auto!important;aspect-ratio:16/9;}
+html body .nav-btn.next{right:0!important;left:auto!important;}
 """
 
     static var reflowCSSLiteral: String {
@@ -305,8 +336,13 @@ table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch;}
             document.head.appendChild(st);
           }
           st.textContent = \(Self.reflowCSSLiteral);
+          var c = document.querySelector('.container');
           return 'w=' + window.innerWidth +
-            ' vp=' + m.getAttribute('content');
+            ' scrollW=' +
+            document.documentElement.scrollWidth +
+            ' containerW=' +
+            (c ? Math.round(c.getBoundingClientRect().width)
+               : -1);
         })();
         """
         webView?.evaluateJavaScript(js) { [weak self] result, error in
