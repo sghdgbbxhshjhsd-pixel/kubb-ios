@@ -164,10 +164,164 @@ final class WebViewModel: ObservableObject {
         case desktopRaw = 2
     }
 
-    @Published var pageMode: PageMode =
-        PageMode(rawValue: UserDefaults.standard
-            .object(forKey: "kubbPageMode") as? Int ?? 0)
-        ?? .desktopReflow
+    // v1.0.40: upgrading installs may carry a stale/raw mode
+    // choice and land on the un-reflowed desktop page (user
+    // screenshot: 6-column list, reflow never applied). Force
+    // the reflow mode once on upgrade; later user switches
+    // persist normally.
+    private static func initialPageMode() -> PageMode {
+        let d = UserDefaults.standard
+        if d.integer(forKey: "kubbModeMig") < 40 {
+            d.set(40, forKey: "kubbModeMig")
+            d.set(PageMode.desktopReflow.rawValue,
+                  forKey: "kubbPageMode")
+            return .desktopReflow
+        }
+        return PageMode(rawValue:
+            d.object(forKey: "kubbPageMode") as? Int ?? 0)
+            ?? .desktopReflow
+    }
+
+    @Published var pageMode: PageMode = initialPageMode()
+
+    /// Menu diagnostic: current mode + whether the reflow
+    /// stylesheet/viewport are actually live on the page.
+    @Published var reflowDiag: String = "重排诊断：待检测"
+
+    /// Single source for the reflow stylesheet: the
+    /// document-start user script and the native enforcement
+    /// below both inject exactly this text.
+    static let reflowCSS = """
+html,body{min-width:0!important;overflow-x:hidden!important;}
+body{font-size:14px!important;}
+div,section,aside,main,header,footer,nav,ul,ol,table,iframe{max-width:100%!important;box-sizing:border-box;}
+img,video{max-width:100%!important;}
+.root-container{width:100%!important;}
+.container{width:100%!important;max-width:100%!important;padding-left:10px!important;padding-right:10px!important;box-sizing:border-box;}
+.container.list{width:100%!important;}
+.container.row-2,.container.slug-short{height:auto!important;min-height:0!important;}
+.top-nav.fixed{position:fixed!important;top:0!important;left:0!important;width:100%!important;min-width:0!important;height:52px!important;}
+.top-nav-shadow.fixed{width:100%!important;height:52px!important;}
+.top-nav .inner{overflow-x:auto!important;-webkit-overflow-scrolling:touch;scrollbar-width:none;}
+.top-nav .inner>*{flex:0 0 auto;}
+.top-nav .logo-link img,.top-nav img[width="200px"]{width:104px!important;height:auto!important;}
+app-dn-search-input{flex:1 1 auto!important;min-width:110px!important;}
+#search-input{width:100%!important;}
+.dn-slider-main-container,.sliders.subindex-slider .dn-slider-main-container{height:210px!important;min-height:0!important;}
+.dn-slider,.sliders.subindex-slider .dn-slider{min-height:0!important;height:100%!important;width:100%!important;}
+.dn-slider-image-placeholder{width:100%!important;height:100%!important;}
+.dn-slider-image-placeholder img{width:100%!important;height:100%!important;object-fit:cover;}
+.dn-slider-preview-hitbox{left:0!important;width:100%!important;}
+app-vertical-navbar.ver-nav-width{position:sticky!important;top:52px!important;z-index:9990;width:100%!important;height:auto!important;}
+.vertical-ctn{position:static!important;width:100%!important;height:auto!important;padding:4px 6px!important;background:#090b21!important;flex-direction:row!important;overflow-x:auto!important;-webkit-overflow-scrolling:touch;scrollbar-width:none;}
+.vertical-nav-fixed,.vertical-nav-scroll,.vertical-nav-scroll-inner,.vertical-nav-bottom{display:flex!important;flex-direction:row!important;flex:0 0 auto!important;overflow:visible!important;padding:0!important;direction:ltr!important;background:transparent!important;}
+.vertical-nav-bottom:before{display:none!important;}
+.vertical-ctn .nav-item{flex:0 0 auto;padding:8px 10px!important;font-size:15px!important;line-height:20px!important;}
+.vertical-ctn .nav-icon{width:18px!important;height:18px!important;font-size:18px!important;margin-right:4px!important;}
+.vertical-ctn .nav-badge{margin-left:4px!important;}
+app-nav-panel.hor-nav-width{position:static!important;width:100%!important;height:auto!important;padding-left:0!important;}
+.hor-nav-width{padding-left:0!important;}
+.sec1,.sec2,.sec3,.sec4{margin-left:0!important;width:auto!important;max-width:100%!important;height:auto!important;}
+.v-place{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;column-gap:8px!important;row-gap:12px!important;width:100%!important;margin-left:0!important;min-height:0!important;justify-content:start!important;}
+.v-c{width:100%!important;height:auto!important;}
+.video-teaser .v-content.list{width:100%!important;height:auto!important;aspect-ratio:216/309;}
+.video-teaser .v-content{min-height:0!important;}
+.video-teaser .poster{width:100%!important;height:100%!important;object-fit:cover;}
+.video-teaser .title-box{padding:6px 2px!important;}
+.video-teaser .title-box .title{width:auto!important;}
+.video-teaser .title-box a{font-size:14px!important;}
+.v-c:hover .teaser-detail.new{width:100%!important;height:auto!important;left:0!important;top:auto!important;}
+#filterDiv{width:100%!important;height:auto!important;}
+.medias-selector-container,.medias-selector-expandable-tabs{margin-bottom:10px!important;}
+.medias-selector-container .panel,.medias-selector-expandable-tabs .panel{display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;-webkit-overflow-scrolling:touch;padding-bottom:4px!important;scrollbar-width:none;}
+.medias-selector-container button,.medias-selector-expandable-tabs button{min-width:0!important;width:auto!important;flex:0 0 auto;height:34px!important;padding:4px 10px!important;font-size:14px!important;white-space:nowrap;}
+.medias-selector-container .panel.float-panel,.medias-selector-expandable-tabs .panel.float-panel{width:calc(100vw - 24px)!important;right:0!important;}
+.tabs{display:flex!important;overflow-x:auto!important;-webkit-overflow-scrolling:touch;scrollbar-width:none;}
+.tabs .tab{flex:0 0 auto;white-space:nowrap;}
+.aa-videoplayer-wrap{width:100%!important;height:auto!important;aspect-ratio:16/9;margin-left:0!important;}
+aa-videoplayer{width:100%!important;height:100%!important;}
+.video-container{width:100%!important;}
+.video-container .video-box{width:100%!important;height:100%!important;}
+.video-container.small{width:72vw!important;height:auto!important;aspect-ratio:16/9;right:8px!important;bottom:76px!important;}
+.player-media-list{width:85vw!important;right:-85vw!important;}
+.player-media-list.show{right:0!important;}
+.n-media{width:100%!important;margin-bottom:14px!important;}
+.n-media .n-media-list{display:flex!important;flex-wrap:wrap!important;}
+.n-media .n-media-list app-media-button{width:calc(25% - 6px)!important;margin:0 3px 6px!important;}
+.n-media .n-media-list .media-button{width:100%!important;height:44px!important;padding:6px 2px!important;}
+.n-media .n-media-list .media-button.wide{width:100%!important;}
+app-sidebar-related-videos,.video-detail{width:100%!important;}
+.dn-dialog,.dialog,.modal-dialog{max-width:94vw!important;}
+.you-chat{max-width:100vw!important;}
+table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch;}
+"""
+
+    static var reflowCSSLiteral: String {
+        let data = try? JSONSerialization.data(
+            withJSONObject: [reflowCSS])
+        guard let data,
+              var text = String(data: data, encoding: .utf8)
+        else { return "\"\"" }
+        text.removeFirst()
+        text.removeLast()
+        return text
+    }
+
+    /// Native enforcement (v1.0.40): the UA-keyed user script
+    /// alone left the device on the raw 1280 layout, so after
+    /// every load re-assert viewport + stylesheet from native
+    /// code (mode-checked here, not by UA marker) and report
+    /// the live state into the menu diagnostic row.
+    func applyReflowNative() {
+        guard pageMode == .desktopReflow else {
+            reflowDiag = "重排诊断：当前档位不用重排"
+            return
+        }
+        let js = """
+        (function() {
+          if (!document.head) return 'no-head';
+          var all = document.querySelectorAll(
+            'meta[name="viewport"]');
+          var m = all.length ? all[0] : null;
+          for (var i = 1; i < all.length; i++) {
+            all[i].parentNode.removeChild(all[i]);
+          }
+          if (!m) {
+            m = document.createElement('meta');
+            m.name = 'viewport';
+          }
+          if (m.parentNode !== document.head) {
+            document.head.appendChild(m);
+          }
+          var want = 'width=device-width, initial-scale=1, ' +
+            'user-scalable=yes';
+          if (m.getAttribute('content') !== want) {
+            m.setAttribute('content', want);
+          }
+          var st = document.getElementById('kubb-desktop-reflow');
+          if (!st) {
+            st = document.createElement('style');
+            st.id = 'kubb-desktop-reflow';
+            document.head.appendChild(st);
+          }
+          st.textContent = \(Self.reflowCSSLiteral);
+          return 'w=' + window.innerWidth +
+            ' vp=' + m.getAttribute('content');
+        })();
+        """
+        webView?.evaluateJavaScript(js) { [weak self] result, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let error {
+                    self.reflowDiag =
+                        "重排诊断：注入失败 \(error.localizedDescription)"
+                } else {
+                    self.reflowDiag =
+                        "重排诊断：已生效 · \(result as? String ?? "?")"
+                }
+            }
+        }
+    }
 
     var desktopMode: Bool { pageMode != .mobile }
     var rawDesktop: Bool { pageMode == .desktopRaw }
@@ -1990,86 +2144,7 @@ struct WebView: UIViewRepresentable {
             source: """
             (function() {
               if (navigator.userAgent.indexOf('KubbReflow') === -1) return;
-              var CSS = [
-                'html,body{min-width:0!important;overflow-x:hidden!important;}',
-                'body{font-size:14px!important;}',
-                'div,section,aside,main,header,footer,nav,ul,ol,table,iframe{max-width:100%!important;box-sizing:border-box;}',
-                'img,video{max-width:100%!important;}',
-                '.root-container{width:100%!important;}',
-                '.container{width:100%!important;max-width:100%!important;padding-left:10px!important;padding-right:10px!important;box-sizing:border-box;}',
-                '.container.list{width:100%!important;}',
-                '.container.row-2,.container.slug-short{height:auto!important;min-height:0!important;}',
-                // Top nav: absolute 1340x62 in the export; pin it
-                // full-width, shrink, sideways scroll.
-                '.top-nav.fixed{position:fixed!important;top:0!important;left:0!important;width:100%!important;min-width:0!important;height:52px!important;}',
-                '.top-nav-shadow.fixed{width:100%!important;height:52px!important;}',
-                '.top-nav .inner{overflow-x:auto!important;-webkit-overflow-scrolling:touch;scrollbar-width:none;}',
-                '.top-nav .inner>*{flex:0 0 auto;}',
-                '.top-nav .logo-link img,.top-nav img[width="200px"]{width:104px!important;height:auto!important;}',
-                'app-dn-search-input{flex:1 1 auto!important;min-width:110px!important;}',
-                '#search-input{width:100%!important;}',
-                // Home banner: 1340x541 slider -> phone height.
-                '.dn-slider-main-container,.sliders.subindex-slider .dn-slider-main-container{height:210px!important;min-height:0!important;}',
-                '.dn-slider,.sliders.subindex-slider .dn-slider{min-height:0!important;height:100%!important;width:100%!important;}',
-                '.dn-slider-image-placeholder{width:100%!important;height:100%!important;}',
-                '.dn-slider-image-placeholder img{width:100%!important;height:100%!important;object-fit:cover;}',
-                '.dn-slider-preview-hitbox{left:0!important;width:100%!important;}',
-                // Channel rail: fixed 200px full-height in the
-                // export, parent app-vertical-navbar sits in flow
-                // below the banner. Make the parent sticky under
-                // the top nav and the rail a horizontal strip:
-                // every channel reachable, nothing overlaps.
-                'app-vertical-navbar.ver-nav-width{position:sticky!important;top:52px!important;z-index:9990;width:100%!important;height:auto!important;}',
-                '.vertical-ctn{position:static!important;width:100%!important;height:auto!important;padding:4px 6px!important;background:#090b21!important;flex-direction:row!important;overflow-x:auto!important;-webkit-overflow-scrolling:touch;scrollbar-width:none;}',
-                '.vertical-nav-fixed,.vertical-nav-scroll,.vertical-nav-scroll-inner,.vertical-nav-bottom{display:flex!important;flex-direction:row!important;flex:0 0 auto!important;overflow:visible!important;padding:0!important;direction:ltr!important;background:transparent!important;}',
-                '.vertical-nav-bottom:before{display:none!important;}',
-                '.vertical-ctn .nav-item{flex:0 0 auto;padding:8px 10px!important;font-size:15px!important;line-height:20px!important;}',
-                '.vertical-ctn .nav-icon{width:18px!important;height:18px!important;font-size:18px!important;margin-right:4px!important;}',
-                '.vertical-ctn .nav-badge{margin-left:4px!important;}',
-                // Recommend panel: absolute 1340 wide over the
-                // banner in the export; put it back in flow.
-                'app-nav-panel.hor-nav-width{position:static!important;width:100%!important;height:auto!important;padding-left:0!important;}',
-                '.hor-nav-width{padding-left:0!important;}',
-                '.sec1,.sec2,.sec3,.sec4{margin-left:0!important;width:auto!important;max-width:100%!important;height:auto!important;}',
-                // Card lists: 5-col grid offset 200px in the
-                // export -> 3 phone columns, full width.
-                '.v-place{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;column-gap:8px!important;row-gap:12px!important;width:100%!important;margin-left:0!important;min-height:0!important;justify-content:start!important;}',
-                '.v-c{width:100%!important;height:auto!important;}',
-                '.video-teaser .v-content.list{width:100%!important;height:auto!important;aspect-ratio:216/309;}',
-                '.video-teaser .v-content{min-height:0!important;}',
-                '.video-teaser .poster{width:100%!important;height:100%!important;object-fit:cover;}',
-                '.video-teaser .title-box{padding:6px 2px!important;}',
-                '.video-teaser .title-box .title{width:auto!important;}',
-                '.video-teaser .title-box a{font-size:14px!important;}',
-                '.v-c:hover .teaser-detail.new{width:100%!important;height:auto!important;left:0!important;top:auto!important;}',
-                // List filters (#filterDiv 826 wide in export):
-                // one horizontally scrollable strip per row.
-                '#filterDiv{width:100%!important;height:auto!important;}',
-                '.medias-selector-container,.medias-selector-expandable-tabs{margin-bottom:10px!important;}',
-                '.medias-selector-container .panel,.medias-selector-expandable-tabs .panel{display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;-webkit-overflow-scrolling:touch;padding-bottom:4px!important;scrollbar-width:none;}',
-                '.medias-selector-container button,.medias-selector-expandable-tabs button{min-width:0!important;width:auto!important;flex:0 0 auto;height:34px!important;padding:4px 10px!important;font-size:14px!important;white-space:nowrap;}',
-                '.medias-selector-container .panel.float-panel,.medias-selector-expandable-tabs .panel.float-panel{width:calc(100vw - 24px)!important;right:0!important;}',
-                '.tabs{display:flex!important;overflow-x:auto!important;-webkit-overflow-scrolling:touch;scrollbar-width:none;}',
-                '.tabs .tab{flex:0 0 auto;white-space:nowrap;}',
-                // Player: 840x473 wrap -> full width 16:9.
-                '.aa-videoplayer-wrap{width:100%!important;height:auto!important;aspect-ratio:16/9;margin-left:0!important;}',
-                'aa-videoplayer{width:100%!important;height:100%!important;}',
-                '.video-container{width:100%!important;}',
-                '.video-container .video-box{width:100%!important;height:100%!important;}',
-                '.video-container.small{width:72vw!important;height:auto!important;aspect-ratio:16/9;right:8px!important;bottom:76px!important;}',
-                '.player-media-list{width:85vw!important;right:-85vw!important;}',
-                '.player-media-list.show{right:0!important;}',
-                // Episodes: 77x52 buttons -> four across.
-                '.n-media{width:100%!important;margin-bottom:14px!important;}',
-                '.n-media .n-media-list{display:flex!important;flex-wrap:wrap!important;}',
-                '.n-media .n-media-list app-media-button{width:calc(25% - 6px)!important;margin:0 3px 6px!important;}',
-                '.n-media .n-media-list .media-button{width:100%!important;height:44px!important;padding:6px 2px!important;}',
-                '.n-media .n-media-list .media-button.wide{width:100%!important;}',
-                'app-sidebar-related-videos,.video-detail{width:100%!important;}',
-                '.dn-dialog,.dialog,.modal-dialog{max-width:94vw!important;}',
-                '.you-chat{max-width:100vw!important;}',
-                'table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch;}'
-              ].join('\\n');
+              var CSS = \(WebViewModel.reflowCSSLiteral);
               function apply() {
                 if (!document.head) return;
                 var all = document.querySelectorAll(
@@ -2314,11 +2389,13 @@ struct WebView: UIViewRepresentable {
             // WebKit resets the scroll view zoom range from the
             // page viewport on each load; force it back open.
             model.applyZoomLimits(to: webView)
+            model.applyReflowNative()
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             refreshControl?.endRefreshing()
             model.applyZoomLimits(to: webView)
+            model.applyReflowNative()
             // Keep m/www login state in sync after every load
             // (covers login, logout and first arrival per host).
             model.syncLoginCookies()

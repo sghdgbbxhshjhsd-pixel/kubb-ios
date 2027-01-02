@@ -214,6 +214,12 @@ struct ContentView: View {
                               ? "iphone" : "desktopcomputer")
                     }
                     Button {
+                        model.applyReflowNative()
+                    } label: {
+                        Label(model.reflowDiag,
+                              systemImage: "rectangle.3.group")
+                    }
+                    Button {
                         model.captureCredential()
                     } label: {
                         Label(model.loginDiag,
