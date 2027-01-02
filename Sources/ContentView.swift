@@ -205,11 +205,13 @@ struct ContentView: View {
                     Button {
                         model.toggleDesktopMode()
                     } label: {
-                        Label(model.desktopMode
-                              ? "网页版本：电脑版（点按切换手机版）"
-                              : "网页版本：手机版（点按切换电脑版）",
-                              systemImage: model.desktopMode
-                              ? "desktopcomputer" : "iphone")
+                        Label(model.pageMode == .desktopReflow
+                              ? "网页版本：电脑版·手机布局（点按切换）"
+                              : (model.pageMode == .mobile
+                                 ? "网页版本：手机版原样（点按切换）"
+                                 : "网页版本：电脑版原样·可缩放（点按切换）"),
+                              systemImage: model.pageMode == .mobile
+                              ? "iphone" : "desktopcomputer")
                     }
                     Button {
                         model.captureCredential()
@@ -217,7 +219,7 @@ struct ContentView: View {
                         Label(model.loginDiag,
                               systemImage: "person.crop.circle.badge.checkmark")
                     }
-                    if model.desktopMode {
+                    if model.rawDesktop {
                         // Tap fallback for desktop zoom (pinch is
                         // primary); menu stays open so taps can
                         // repeat down to minimum / up to maximum.
